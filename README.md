@@ -1,161 +1,82 @@
-# AI Trading Analytics Platform
+# Quant Trading & Market Analytics Platform
 
 ## Overview
 
-AI Trading Analytics Platform is a Python-based stock market analytics application that downloads live market data from Yahoo Finance, calculates technical indicators, performs risk analysis, generates trading insights, and visualizes results through professional charts.
+Quant Trading & Market Analytics Platform is a Python-based financial market research and analytics application designed to analyze market data, identify price patterns, evaluate technical indicators, measure risk, and generate systematic trading insights.
 
-This project demonstrates practical applications of financial analytics, quantitative trading concepts, data analysis, and software engineering best practices using a modular Python architecture.
+The project applies quantitative finance, financial market analysis, and data analytics concepts to historical market data, with a focus on understanding market behavior, identifying trends and momentum, generating trading signals, and evaluating risk-adjusted performance.
+
+---
+
+## Key Objectives
+
+- Analyze historical financial market data
+- Identify market trends and price patterns
+- Apply technical analysis indicators
+- Generate systematic trading signals
+- Measure market and trading risk
+- Evaluate risk-adjusted performance
+- Visualize financial market behavior
+- Build a foundation for quantitative trading strategy research
 
 ---
 
 ## Features
 
-### Market Data
+### Market Data Analysis
 
-* Download live stock market data from Yahoo Finance
-* Support for NSE, BSE, and global stock symbols
-* Automatic CSV export for historical analysis
+- Download market data using Yahoo Finance
+- Support for NSE, BSE, and global stock symbols
+- Historical price and volume analysis
+- Automated CSV export for further research
+- Data preparation for quantitative analysis
 
-### Technical Indicators
+### Technical Analysis
 
-* Simple Moving Average (SMA)
-* Exponential Moving Average (EMA)
-* Relative Strength Index (RSI)
-* MACD (Moving Average Convergence Divergence)
-* Bollinger Bands
+The platform implements commonly used technical indicators:
+
+- Simple Moving Average (SMA)
+- Exponential Moving Average (EMA)
+- Relative Strength Index (RSI)
+- MACD (Moving Average Convergence Divergence)
+- Bollinger Bands
+
+These indicators are used to study:
+
+- Market trends
+- Momentum
+- Volatility
+- Potential trading signals
+- Price behavior
+
+### Market Pattern & Trend Analysis
+
+- Trend detection
+- Momentum analysis
+- Price movement analysis
+- Indicator-based signal generation
+- Buy / Hold / Sell signal generation
 
 ### Risk Analytics
 
-* Daily Returns Calculation
-* Annualized Volatility
-* Sharpe Ratio
-* Maximum Drawdown
+The platform evaluates market risk using:
+
+- Daily Returns
+- Annualized Volatility
+- Sharpe Ratio
+- Maximum Drawdown
+
+These metrics help assess return characteristics, volatility, downside risk, and risk-adjusted performance.
 
 ### Trading Insights
 
-* Trend Detection Engine
-* Buy / Hold / Sell Recommendations
-* Momentum Analysis
-
-### Visualization
-
-* Stock Price Charts
-* SMA & EMA Analysis
-* RSI Indicator Chart
-* MACD Indicator Chart
-* Bollinger Bands Visualization
-
----
-
-## Project Structure
-
-```text
-ai-trading-analytics-platform/
-│
-├── data/
-│   ├── raw/
-│   └── processed/
-│
-├── reports/
-│
-├── screenshots/
-│
-├── notebooks/
-│
-├── src/
-│   ├── analytics/
-│   │   ├── risk_analysis.py
-│   │   └── trend_analysis.py
-│   │
-│   ├── data/
-│   │   └── data_loader.py
-│   │
-│   ├── indicators/
-│   │   ├── sma.py
-│   │   ├── ema.py
-│   │   ├── rsi.py
-│   │   ├── macd.py
-│   │   └── bollinger.py
-│   │
-│   ├── visualization/
-│   │   └── charts.py
-│   │
-│   └── main.py
-│
-├── requirements.txt
-├── README.md
-├── LICENSE
-└── .gitignore
-```
-
----
-
-## Installation
-
-### Clone the Repository
-
-```bash
-git clone https://github.com/koushiksoppa/ai-trading-analytics-platform.git
-cd ai-trading-analytics-platform
-```
-
-### Create Virtual Environment
-
-```bash
-python -m venv venv
-```
-
-### Activate Virtual Environment
-
-Windows (Git Bash)
-
-```bash
-source venv/Scripts/activate
-```
-
-Windows (CMD)
-
-```bash
-venv\Scripts\activate
-```
-
-### Install Dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
----
-
-## Running the Application
-
-```bash
-python src/main.py
-```
+The analytics engine combines market indicators and trend information to generate systematic trading insights.
 
 Example:
 
 ```text
-Enter Stock Symbol: RELIANCE.NS
-```
-
-Supported examples:
-
-```text
-RELIANCE.NS
-TCS.NS
-INFY.NS
-HDFCBANK.NS
-SBIN.NS
-```
-
----
-
-## Sample Output
-
-```text
 ============================================================
-AI TRADING ANALYTICS PLATFORM
+QUANT TRADING & MARKET ANALYTICS PLATFORM
 ============================================================
 
 Stock: RELIANCE.NS
@@ -166,10 +87,8 @@ Recommendation: HOLD
 Volatility: 20.31%
 Sharpe Ratio: -0.55
 Maximum Drawdown: -20.58%
-============================================================
-```
 
----
+============================================================
 
 ## Screenshots
 
