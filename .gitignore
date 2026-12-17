@@ -37,3 +37,6 @@ dist/
 
 # Runtime app data (SQLite DB, uploads, saved AI reports)
 data/app/
+
+# Local editor/tool configuration
+.claude/
