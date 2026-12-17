@@ -100,7 +100,7 @@ Key decisions:
 
 | Package | Purpose |
 |---|---|
-| fastapi, uvicorn, python-multipart, httpx (tests) | REST API |
+| fastapi, uvicorn, python-multipart, httpx (tests) | REST API (optional `X-API-Key` via `API_TOKEN`) |
 | sqlalchemy | persistence (SQLite / PostgreSQL) |
 | pydantic, pydantic-settings | tool argument validation, settings |
 | openai | LLM tool calling and embeddings (optional at runtime) |
