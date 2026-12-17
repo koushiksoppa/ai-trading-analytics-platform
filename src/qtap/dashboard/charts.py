@@ -197,3 +197,23 @@ def iv_smile_chart(rows: list, spot: float, dark=False):
     fig.update_layout(hovermode="closest")
     fig.update_xaxes(title="Strike")
     return fig
+
+
+# ------------------------------------------------------------------ moving-average lab
+def ma_signal_chart(price: dict, moving_averages: dict, signals: list, title: str, price_label="Price", dark=False):
+    """Price with its moving averages and BUY/SELL markers on the decision bars."""
+    fig = go.Figure(go.Scatter(x=price["dates"], y=price["values"], name=price_label, mode="lines",
+                               line=dict(width=1.5, color=NEUTRAL[int(dark)])))
+    for slot, (name, pts) in enumerate(moving_averages.items()):
+        fig.add_trace(go.Scatter(x=pts["dates"], y=pts["values"], name=name, mode="lines",
+                                 line=dict(width=2, color=colour(slot, dark))))
+    lookup = dict(zip(price["dates"], price["values"]))
+    for action, symbol, slot in (("BUY", "triangle-up", 2), ("SELL", "triangle-down", 7)):
+        pts = [s for s in signals if s["action"] == action and s["date"] in lookup]
+        if pts:
+            fig.add_trace(go.Scatter(
+                x=[p["date"] for p in pts], y=[lookup[p["date"]] for p in pts], name=action, mode="markers",
+                marker=dict(symbol=symbol, size=11, color=colour(slot, dark),
+                            line=dict(width=1.5, color=DIVERGING_MID[int(dark)])),
+                hovertemplate=f"{action} signal %{{x}} (executed next bar)<extra></extra>"))
+    return _layout(fig, title, "Price", 440)

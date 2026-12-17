@@ -100,16 +100,20 @@ def information_ratio(returns, benchmark_returns, periods=TRADING_DAYS):
     return np.nan if not std > 1e-12 else np.sqrt(periods) * active.mean() / std
 
 
-def performance_summary(returns, benchmark_returns=None, name=None) -> pd.Series:
-    """Standard tear-sheet statistics for one return stream."""
+def performance_summary(returns, benchmark_returns=None, name=None, periods=TRADING_DAYS) -> pd.Series:
+    """Standard tear-sheet statistics for one return stream.
+
+    ``periods`` is the number of bars per year (252 daily, 52 weekly, 12 monthly).
+    VaR/CVaR keep their "(1d)" keys for compatibility but are per bar.
+    """
     r = returns.dropna()
     out = {
-        "CAGR": annualized_return(r),
-        "Volatility": annualized_volatility(r),
-        "Sharpe": sharpe_ratio(r),
-        "Sortino": sortino_ratio(r),
+        "CAGR": annualized_return(r, periods),
+        "Volatility": annualized_volatility(r, periods),
+        "Sharpe": sharpe_ratio(r, periods=periods),
+        "Sortino": sortino_ratio(r, periods=periods),
         "Max Drawdown": max_drawdown(r),
-        "Calmar": calmar_ratio(r),
+        "Calmar": calmar_ratio(r, periods),
         "VaR 95% (1d)": value_at_risk(r, 0.95),
         "CVaR 95% (1d)": conditional_var(r, 0.95),
         "Skew": stats.skew(r),
@@ -118,5 +122,5 @@ def performance_summary(returns, benchmark_returns=None, name=None) -> pd.Series
     }
     if benchmark_returns is not None:
         out["Beta"] = beta(r, benchmark_returns)
-        out["Info Ratio"] = information_ratio(r, benchmark_returns)
+        out["Info Ratio"] = information_ratio(r, benchmark_returns, periods)
     return pd.Series(out, name=name)

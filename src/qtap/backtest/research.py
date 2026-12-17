@@ -115,9 +115,12 @@ class StrategyRun:
     result: BacktestResult
     trades: pd.DataFrame
     benchmark_returns: pd.Series
+    periods: int = TRADING_DAYS
+    signal: pd.Series | None = None
 
     def summary(self) -> pd.Series:
-        s = self.result.summary(self.benchmark_returns)
+        s = self.result.summary(self.benchmark_returns, self.periods)
+        s["Total Return"] = float((1 + self.result.returns).prod() - 1)
         for k, v in trade_statistics(self.trades).items():
             s[k] = v
         return s
@@ -125,20 +128,28 @@ class StrategyRun:
 
 def run_strategy(close: pd.Series, strategy: str, params: dict | None = None, sizing: str = "full",
                  sizing_kw: dict | None = None, commission_bps=COMMISSION_BPS,
-                 slippage_bps=SLIPPAGE_BPS, cash_rate=0.0, name=None) -> StrategyRun:
-    """Backtest one registered strategy on one close-price series."""
+                 slippage_bps=SLIPPAGE_BPS, cash_rate=0.0, name=None, signal_price: pd.Series | None = None,
+                 periods: int = TRADING_DAYS) -> StrategyRun:
+    """Backtest one registered strategy on one close-price series.
+
+    ``signal_price`` (aligned to ``close``) is the series the strategy reads, e.g.
+    a typical price (H+L+C)/3. Trades are always valued on ``close``. Bar t's
+    signal price is known at the close of bar t, and execution happens at t+1.
+    ``periods`` is bars per year for annualisation.
+    """
     params = dict(params or {})
     _check_params(strategy, params)
     close = close.dropna()
     ticker = close.name or "asset"
-    signal = STRATEGIES[strategy](close, **params)
+    source = close if signal_price is None else signal_price.reindex(close.index)
+    signal = STRATEGIES[strategy](source, **params)
     weights = size_positions(signal, close, sizing, **(sizing_kw or {})).to_frame(ticker)
     result = run_backtest(weights, close.to_frame(ticker), commission_bps=commission_bps,
                           slippage_bps=slippage_bps, cash_rate=cash_rate,
                           name=name or strategy)
     bench = close.pct_change().loc[result.returns.index]
     return StrategyRun(strategy, params, {"method": sizing, **(sizing_kw or {})}, result,
-                       extract_trades(result), bench)
+                       extract_trades(result), bench, periods, signal)
 
 
 def compare_strategies(close: pd.Series, specs: list[dict], **kw) -> pd.DataFrame:

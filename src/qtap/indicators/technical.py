@@ -18,6 +18,25 @@ def ema(close, window=20):
     return close.ewm(span=window, adjust=False, min_periods=window).mean()
 
 
+MA_TYPES = ("sma", "ema")
+
+
+def validate_period(period, name="period") -> int:
+    """A moving-average period must be a positive integer (bools and 14.5 are rejected)."""
+    if isinstance(period, bool) or not float(period).is_integer() or int(period) < 1:
+        raise ValueError(f"{name} must be a positive integer, got {period!r}")
+    return int(period)
+
+
+def moving_average(close, period, ma_type="sma"):
+    """SMA or EMA of ``close`` (Series or DataFrame); NaN until ``period`` bars exist."""
+    ma_type = str(ma_type).lower()
+    if ma_type not in MA_TYPES:
+        raise ValueError(f"moving-average type must be one of {MA_TYPES}, got {ma_type!r}")
+    period = validate_period(period)
+    return sma(close, period) if ma_type == "sma" else ema(close, period)
+
+
 def rsi(close, window=14):
     """Relative Strength Index using Wilder's smoothing (alpha = 1/window)."""
     delta = close.diff()

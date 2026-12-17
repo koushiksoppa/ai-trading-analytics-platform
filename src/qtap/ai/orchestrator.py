@@ -183,7 +183,8 @@ def build_report(instrument: str, out: dict, flags: list[dict], trace: Execution
               _strategy_table(comp["strategies"]), ""]
     oos = out.get("oos")
     if oos:
-        L += [f"**Out-of-sample check** ({oos['strategy']}, {oos['n_candidates']} parameter sets, split "
+        label = "SMA crossover" if oos["strategy"] == "ma_crossover" else oos["strategy"]
+        L += [f"**Out-of-sample check** ({label}, {oos['n_candidates']} parameter sets, split "
               f"{oos['split_date']}): chosen {oos['chosen_params']} with training Sharpe "
               f"{_num(oos['train_score'])}; test Sharpe **{_num(oos['test_score'])}** (rank {oos['test_rank']} of "
               f"{oos['n_candidates']} on the test window). Buy & hold test Sharpe "
