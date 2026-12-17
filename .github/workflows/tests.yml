@@ -8,6 +8,9 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+      OPENAI_API_KEY: ""   # the suite is fully offline; the LLM is a scripted fake
     steps:
       - uses: actions/checkout@v4
 
@@ -23,12 +26,11 @@ jobs:
           pip install -r requirements-lock.txt
           pip install -e . --no-deps
 
-      - name: Unit tests
+      - name: Unit, integration and dashboard tests
         run: pytest -v
 
       - name: CLI smoke test
-        env:
-          MPLBACKEND: Agg
         run: |
           python -m qtap analyze RELIANCE.NS
           python -m qtap walkforward ^NSEI
+          python -m qtap research RELIANCE.NS --out /tmp/research.md
