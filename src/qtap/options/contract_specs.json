@@ -1,0 +1,30 @@
+{
+  "_comment": "Date-aware NSE index option specifications. Each rule applies from 'effective_from' until the next rule for the same underlying. These defaults reflect the maintainer's understanding of NSE circulars and are NOT verified against official sources: check every value (lot size, expiry weekday, weekly availability) against the current NSE F&O circulars before relying on results, and edit this file or pass your own file to ContractRegistry. Expiries that fall on an exchange holiday move to the previous trading day; list holidays under 'holidays'.",
+  "underlyings": {
+    "NIFTY": {
+      "index_symbol": "^NSEI",
+      "strike_step": 50,
+      "rules": [
+        {"effective_from": "2015-01-01", "lot_size": 75, "weekly_expiry": false, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2019-02-11", "lot_size": 75, "weekly_expiry": true, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2021-07-01", "lot_size": 50, "weekly_expiry": true, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2024-11-20", "lot_size": 75, "weekly_expiry": true, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2025-09-01", "lot_size": 75, "weekly_expiry": true, "expiry_weekday": "TUE", "verified": false}
+      ]
+    },
+    "BANKNIFTY": {
+      "index_symbol": null,
+      "strike_step": 100,
+      "rules": [
+        {"effective_from": "2015-01-01", "lot_size": 25, "weekly_expiry": false, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2016-05-27", "lot_size": 40, "weekly_expiry": true, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2020-05-04", "lot_size": 25, "weekly_expiry": true, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2023-07-01", "lot_size": 15, "weekly_expiry": true, "expiry_weekday": "WED", "verified": false},
+        {"effective_from": "2024-11-20", "lot_size": 30, "weekly_expiry": false, "expiry_weekday": "WED", "verified": false},
+        {"effective_from": "2025-01-01", "lot_size": 30, "weekly_expiry": false, "expiry_weekday": "THU", "verified": false},
+        {"effective_from": "2025-09-01", "lot_size": 35, "weekly_expiry": false, "expiry_weekday": "TUE", "verified": false}
+      ]
+    }
+  },
+  "holidays": []
+}
