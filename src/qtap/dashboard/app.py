@@ -17,7 +17,7 @@ from qtap.ai.agents import AGENTS
 from qtap.ai.llm import LLMError
 from qtap.ai.tools import run_tool
 from qtap.config import BENCHMARK
-from qtap.dashboard import charts
+from qtap.dashboard import charts, options_page
 from qtap.settings import get_settings
 
 st.set_page_config(page_title="AI Trading Analytics Platform", page_icon="📈", layout="wide")
@@ -486,6 +486,7 @@ PAGES = {
     "AI research workflow": page_workflow,
     "Research assistant": page_assistant,
     "Datasets & knowledge": page_data,
+    "Index options": lambda: options_page.render(DARK),
 }
 
 with st.sidebar:

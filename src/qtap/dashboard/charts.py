@@ -148,3 +148,52 @@ def regression_scatter(x: pd.Series, y: pd.Series, alpha: float, beta: float, da
 def _alpha(hex_colour: str, a: float) -> str:
     h = hex_colour.lstrip("#")
     return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+# ------------------------------------------------------------------ index options
+def payoff_chart(payoff: dict, breakevens, spot: float, dark=False):
+    """P&L in rupees vs underlying at expiry (and before expiry where given)."""
+    labels = {"expiry": "At expiry", "today": "Today (model)", "halfway": "Halfway to expiry (model)"}
+    fig = go.Figure()
+    for slot, (key, values) in enumerate(payoff["curves"].items()):
+        fig.add_trace(go.Scatter(x=payoff["spot"], y=values, name=labels.get(key, key), mode="lines",
+                                 line=dict(width=2.5 if key == "expiry" else 1.5, color=colour(slot, dark),
+                                           dash="solid" if key == "expiry" else "dot"),
+                                 hovertemplate="spot %{x:,.0f}: ₹%{y:,.0f}<extra>%{fullData.name}</extra>"))
+    fig.add_hline(y=0, line=dict(width=1, color=NEUTRAL[int(dark)]))
+    fig.add_vline(x=spot, line=dict(width=1, dash="dash", color=NEUTRAL[int(dark)]),
+                  annotation_text=f"spot {spot:,.0f}", annotation_position="top left")
+    for b in breakevens:
+        fig.add_vline(x=b, line=dict(width=1, dash="dot", color=colour(3, dark)),
+                      annotation_text=f"BE {b:,.0f}", annotation_position="bottom right")
+    fig = _layout(fig, "Strategy P&L by underlying price", "P&L (₹)", 400)
+    fig.update_layout(hovermode="x unified")
+    fig.update_xaxes(title="Underlying price")
+    return fig
+
+
+def theta_decay_chart(decay: dict, dark=False):
+    fig = go.Figure(go.Scatter(x=decay["days_to_expiry"], y=decay["position_value_rupees"], mode="lines+markers",
+                               name="Position P&L", line=dict(width=2, color=colour(0, dark)), marker=dict(size=6),
+                               hovertemplate="%{x} days left: ₹%{y:,.0f}<extra></extra>"))
+    fig.add_hline(y=0, line=dict(width=1, color=NEUTRAL[int(dark)]))
+    fig = _layout(fig, "Theta decay: P&L with spot and volatility unchanged", "P&L (₹)", 300)
+    fig.update_xaxes(title="Days to expiry", autorange="reversed")
+    return fig
+
+
+def iv_smile_chart(rows: list, spot: float, dark=False):
+    fig = go.Figure()
+    for slot, side in enumerate(("call", "put")):
+        pts = [(r["strike"], r[f"{side}_iv"]) for r in rows if r.get(f"{side}_iv") is not None]
+        if pts:
+            x, y = zip(*pts)
+            fig.add_trace(go.Scatter(x=x, y=y, name=f"{side.title()} IV", mode="lines+markers",
+                                     line=dict(width=2, color=colour(slot, dark)), marker=dict(size=6),
+                                     hovertemplate="strike %{x:,.0f}: %{y:.1%}<extra>%{fullData.name}</extra>"))
+    fig.add_vline(x=spot, line=dict(width=1, dash="dash", color=NEUTRAL[int(dark)]),
+                  annotation_text="spot", annotation_position="top left")
+    fig = _layout(fig, "Implied volatility by strike", None, 320, percent=True)
+    fig.update_layout(hovermode="closest")
+    fig.update_xaxes(title="Strike")
+    return fig

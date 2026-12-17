@@ -114,6 +114,67 @@ def strategy_analysis(underlying: str, strategy: str, spot: float, expiry, as_of
     })
 
 
+def strategy_from_chain(chain, ts, expiry, strategy: str, offset=None, width=None, lots: int = 1,
+                        sigma: float | None = None, r=DEFAULT_R) -> dict:
+    """Analyse a template strategy at a chain observation.
+
+    Spot and leg premiums come from the chain at ``ts``. Greeks and pre-expiry
+    curves need one volatility: ``sigma`` if given, else the ATM implied vol at
+    ``ts`` (from the data, or solved from the ATM price). The result is labelled
+    with the chain's ``data_source``.
+    """
+    ts = pd.Timestamp(ts)
+    spot = chain.underlying_price(ts)
+    if spot is None:
+        raise OptionDataError(f"no {chain.underlying} underlying price at {ts.date()}")
+    sigma_source = "user"
+    if sigma is None and pricing.time_to_expiry(ts, expiry) == 0:
+        # expiry day: every value is intrinsic, volatility plays no role
+        sigma, sigma_source = 0.0, "not_needed_at_expiry"
+    elif sigma is None:
+        sigma, sigma_source = atm_implied_vol(chain, ts, expiry, r), "atm_implied_vol"
+    if sigma is None:
+        raise OptionDataError("no ATM implied volatility available at this date; enter a volatility manually")
+    step = default_registry().rule(chain.underlying, ts).strike_step
+    atm = round(spot / step) * step
+    listed = set(chain.strikes(ts, expiry))
+    premiums = {}
+    for t, _, k in strategy_strikes(strategy, atm, step, offset, width):
+        if float(k) not in listed:
+            raise OptionDataError(f"strike {k:g} is not listed for {pd.Timestamp(expiry).date()} on {ts.date()}")
+        q = chain.quote(ts, expiry, k, t)
+        if q is None:
+            raise OptionDataError(f"no {t} {k:g} quote on {ts.date()} for this expiry")
+        premiums[(t, float(k))] = q["price"]
+    out = strategy_analysis(chain.underlying, strategy, spot, expiry, ts, float(sigma), offset, width, lots, r,
+                            premiums)
+    out.update({"data_source": chain.data_source, "sigma_source": sigma_source})
+    return out
+
+
+def atm_implied_vol(chain, ts, expiry, r=DEFAULT_R) -> float | None:
+    """Mean of call and put implied vol at the strike nearest spot (None if unavailable)."""
+    ts = pd.Timestamp(ts)
+    spot, strikes = chain.underlying_price(ts), chain.strikes(ts, expiry)
+    T = pricing.time_to_expiry(ts, expiry)
+    if spot is None or not strikes or T <= 0:
+        return None
+    k = min(strikes, key=lambda s: abs(s - spot))
+    vols = []
+    for t in ("CALL", "PUT"):
+        q = chain.quote(ts, expiry, k, t)
+        if q is None:
+            continue
+        iv = q.get("iv")
+        if iv is None or (isinstance(iv, float) and math.isnan(iv)):
+            try:
+                iv = pricing.implied_volatility(t, q["price"], spot, k, T, r)
+            except pricing.ImpliedVolError:
+                continue
+        vols.append(float(iv))
+    return float(np.mean(vols)) if vols else None
+
+
 def chain_snapshot(chain, ts, expiry, r=DEFAULT_R) -> dict:
     """Strike table at ``ts``: prices, implied vol (observed or solved from price), delta, moneyness."""
     ts = pd.Timestamp(ts)
@@ -164,5 +225,6 @@ def run_backtest(chain, config: OptionsBacktestConfig, include_series=True) -> d
     return services.to_jsonable(out)
 
 
-__all__ = ["underlyings", "make_chain", "strategy_analysis", "chain_snapshot", "run_backtest",
+__all__ = ["underlyings", "make_chain", "strategy_analysis", "strategy_from_chain", "atm_implied_vol",
+           "chain_snapshot", "run_backtest",
            "OptionsBacktestConfig", "CostModel", "HISTORICAL", "SIMULATED"]

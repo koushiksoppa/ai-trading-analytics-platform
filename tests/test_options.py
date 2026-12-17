@@ -439,3 +439,24 @@ def test_service_simulated_nifty_backtest_on_snapshot():
     assert out["stats"]["data_source"] == SIMULATED and out["series"]["equity"]["values"]
     with pytest.raises(OptionDataError, match="no index price series"):
         service.make_chain("BANKNIFTY", SIMULATED)
+
+
+def test_to_jsonable_converts_numpy_arrays():
+    from qtap import services
+    assert services.to_jsonable({"a": np.array([1.5, np.nan])}) == {"a": [1.5, None]}
+
+
+def test_strategy_from_chain_on_expiry_day_and_regular_day(chain_df):
+    from qtap.options import service
+    df, _ = chain_df
+    chain = HistoricalChain(df, "NIFTY")
+    expiry_day = next(t for t in chain.timestamps() if t.date() in chain.expiries(t))
+    a = service.strategy_from_chain(chain, expiry_day, expiry_day.date(), "long_straddle")
+    assert a["sigma_source"] == "not_needed_at_expiry" and a["days_to_expiry"] == 0
+    assert isinstance(a["payoff"]["spot"], list) and a["data_source"] == HISTORICAL
+    ts = next(t for t in chain.timestamps()[2:] if t.date() not in chain.expiries(t))
+    b = service.strategy_from_chain(chain, ts, chain.expiries(ts)[0], "bull_call_spread")
+    assert b["sigma_source"] == "atm_implied_vol" and b["sigma"] == pytest.approx(0.15, abs=0.02)
+    assert b["premium_source"] == "market"
+    with pytest.raises(OptionDataError, match="not listed"):
+        service.strategy_from_chain(chain, ts, chain.expiries(ts)[0], "long_strangle", offset=40)

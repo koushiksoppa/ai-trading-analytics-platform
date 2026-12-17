@@ -44,3 +44,38 @@ exists and its tests pass (`pytest`: 105 passed, offline, Python 3.11.9).
 1. Benchmark the assistant with a real model on a fixed question set and score its grounding.
 2. Point-in-time NIFTY 50 membership to remove survivorship bias.
 3. User accounts on the API if it is deployed beyond a single user.
+
+---
+
+# Build progress - index options engine (NIFTY / BANKNIFTY)
+
+Branch: `feature/index-options-engine` (from `main` at `03787b3`). Full suite: 163 passed
+(105 existing + 44 options engine + 14 options dashboard).
+
+| Milestone | Description | Status | Evidence |
+|---|---|---|---|
+| O1 | Date-aware contract specs (lot size, strike step, expiry weekday, weekly availability, holidays) | Done | `tests/test_options.py` (custom spec fixtures) |
+| O2 | Black-Scholes-Merton pricing, Greeks, implied volatility, time to expiry, edge cases | Done | reference values, put-call parity, finite-difference Greeks, IV round trips |
+| O3 | Seven strategies with exact max profit/loss, breakevens, payoff curves; margin flagged | Done | brute-force grid comparison on random multi-leg positions |
+| O4 | Option-chain CSV loader/validator; historical and simulated chain providers | Done | validation drop/warning counts; source labels |
+| O5 | Cost and fill model (statutory charges, spread, slippage) | Done | charge arithmetic tests |
+| O6 | Multi-leg backtester (lagged execution, sizing, exits, expiry settlement, missing data) | Done | P&L accounting, settlement = payoff function, no-look-ahead, missing-quote tests |
+| O7 | Streamlit "Index options" page | Done | `tests/test_options_dashboard.py` (AppTest) + browser check at desktop and 375px width |
+
+## Not verified / not available
+
+* **Contract specifications and charge rates** are unverified defaults (`"verified": false`).
+  They must be checked against NSE circulars and the broker's tariff.
+* **No real option-chain data was available.** The historical path is tested only with synthetic
+  chains built inside the tests. No backtest of real NSE option prices has been run.
+* **BANKNIFTY** cannot be simulated from the bundled snapshot (no index series). It needs an
+  uploaded index series or option-chain file.
+* **Short-option margin** (NSE SPAN + exposure) is not implemented and is reported as unavailable.
+
+## Next steps for genuine historical NIFTY/BANKNIFTY backtesting
+
+1. Obtain licensed historical option-chain data (e.g. NSE bhavcopy archives or a data vendor)
+   and convert it to the documented CSV format.
+2. Add a BANKNIFTY index series (or rely on `underlying_price` in the chain file).
+3. Verify `contract_specs.json` rules and `CostModel` rates for the backtest period.
+4. Add a SPAN-style margin model before evaluating short-premium strategies on capital.

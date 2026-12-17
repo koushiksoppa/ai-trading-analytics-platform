@@ -57,6 +57,8 @@ def to_jsonable(obj, max_rows=None):
         return {str(to_jsonable(c)): to_jsonable(df[c]) for c in df.columns}
     if isinstance(obj, dict):
         return {str(k): to_jsonable(v, max_rows) for k, v in obj.items()}
+    if isinstance(obj, np.ndarray):
+        return [to_jsonable(v, max_rows) for v in obj.tolist()]
     if isinstance(obj, (list, tuple, set)):
         return [to_jsonable(v, max_rows) for v in obj]
     if isinstance(obj, Path):
