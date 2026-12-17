@@ -1,0 +1,36 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+      OPENAI_API_KEY: ""   # the suite is fully offline; the LLM is a scripted fake
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+          pip install -e . --no-deps
+
+      - name: Unit, integration and dashboard tests
+        run: pytest -v
+
+      - name: CLI smoke test
+        run: |
+          python -m qtap analyze RELIANCE.NS
+          python -m qtap walkforward ^NSEI
+          python -m qtap research RELIANCE.NS --out /tmp/research.md

@@ -1,0 +1,464 @@
+"""Service layer shared by the REST API, the dashboard and the agent tools.
+
+Each public function takes plain arguments, calls the deterministic quant
+library and returns a JSON-safe dict (NaN/inf -> None, timestamps -> ISO
+strings). Since all three front ends go through this module, a number shown in
+the dashboard, returned by the API and quoted by the assistant is always
+computed by the same code.
+
+Instruments are either tickers from the bundled NSE snapshot or uploaded
+datasets referenced as ``dataset:<id>``.
+"""
+
+import math
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from qtap.analytics import market, risk
+from qtap.backtest import research as bt
+from qtap.backtest.engine import rebalance_dates, run_backtest
+from qtap.backtest.strategies import STRATEGIES
+from qtap.config import BENCHMARK, SECTORS, TRADING_DAYS, UNIVERSE
+from qtap.data.loader import load_panel
+from qtap.data.upload import parse_ohlcv_csv
+from qtap.indicators.technical import add_all_indicators
+from qtap.research import statistics as st
+
+DATASET_PREFIX = "dataset:"
+
+
+class ServiceError(ValueError):
+    """Invalid request (unknown ticker, too little data...). Safe to show."""
+
+
+# ------------------------------------------------------------------ JSON safety
+def to_jsonable(obj, max_rows=None):
+    """Recursively convert numpy/pandas objects to JSON-safe Python values."""
+    if obj is None or isinstance(obj, (str, bool)):
+        return obj
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        f = float(obj)
+        return None if math.isnan(f) or math.isinf(f) else f
+    if isinstance(obj, (pd.Timestamp, date)):
+        return obj.date().isoformat() if isinstance(obj, pd.Timestamp) else obj.isoformat()
+    if isinstance(obj, pd.Series):
+        s = obj.iloc[-max_rows:] if max_rows else obj
+        return {str(to_jsonable(k)): to_jsonable(v) for k, v in s.items()}
+    if isinstance(obj, pd.DataFrame):
+        df = obj.iloc[-max_rows:] if max_rows else obj
+        return {str(to_jsonable(c)): to_jsonable(df[c]) for c in df.columns}
+    if isinstance(obj, dict):
+        return {str(k): to_jsonable(v, max_rows) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [to_jsonable(v, max_rows) for v in obj]
+    if isinstance(obj, Path):
+        return obj.as_posix()
+    return str(obj)
+
+
+def series_points(s: pd.Series) -> dict:
+    """Compact series for charts: {'dates': [...], 'values': [...]}."""
+    s = s.dropna()
+    return {"dates": [d.date().isoformat() for d in s.index], "values": [to_jsonable(v) for v in s.values]}
+
+
+def _metrics(summary: pd.Series) -> dict:
+    return {k: to_jsonable(v) for k, v in summary.items()}
+
+
+# ------------------------------------------------------------------ data access
+@lru_cache(maxsize=8)
+def _panel(field: str) -> pd.DataFrame:
+    return load_panel(field)
+
+
+def snapshot_tickers() -> list[str]:
+    cols = set(_panel("close").columns)
+    return [t for t in UNIVERSE + [BENCHMARK] if t in cols]
+
+
+def list_instruments() -> dict:
+    close = _panel("close")
+    out = {
+        "snapshot": {
+            "tickers": snapshot_tickers(), "benchmark": BENCHMARK,
+            "start_date": close.index[0].date().isoformat(), "end_date": close.index[-1].date().isoformat(),
+            "sectors": {t: SECTORS.get(t, "Index") for t in snapshot_tickers()},
+        },
+        "datasets": [],
+    }
+    try:
+        out["datasets"] = list_datasets()
+    except Exception:  # database unavailable must not break read-only analytics
+        pass
+    return out
+
+
+def _date_slice(frame, start=None, end=None):
+    sliced = frame.loc[pd.Timestamp(start) if start else None: pd.Timestamp(end) if end else None]
+    return sliced
+
+
+def load_instrument(instrument: str, start=None, end=None, min_rows=60) -> pd.DataFrame:
+    """OHLCV frame for a snapshot ticker or an uploaded dataset."""
+    instrument = (instrument or "").strip()
+    if instrument.startswith(DATASET_PREFIX):
+        frame = _load_dataset_frame(instrument[len(DATASET_PREFIX):])
+    else:
+        ticker = instrument.upper()
+        if ticker not in snapshot_tickers():
+            raise ServiceError(f"unknown instrument {instrument!r}; use list_instruments to see what is available")
+        frame = pd.DataFrame({f.capitalize(): _panel(f)[ticker] for f in ("open", "high", "low", "close", "volume")})
+        frame = frame.dropna(subset=["Close"])
+        instrument = ticker
+    frame = _date_slice(frame, start, end)
+    if len(frame) < min_rows:
+        raise ServiceError(f"{instrument} has only {len(frame)} rows in the requested window (need {min_rows})")
+    frame.attrs["instrument"] = instrument
+    return frame
+
+
+def _close(instrument, start=None, end=None, min_rows=60) -> pd.Series:
+    frame = load_instrument(instrument, start, end, min_rows)
+    return frame["Close"].rename(frame.attrs["instrument"])
+
+
+# ------------------------------------------------------------------ market
+def get_market_overview(instrument: str, end=None) -> dict:
+    frame = load_instrument(instrument, end=end, min_rows=30)
+    return to_jsonable(market.market_overview(frame, frame.attrs["instrument"]))
+
+
+def get_unusual_moves(instrument: str, start=None, end=None, z_threshold=3.0, limit=15) -> dict:
+    frame = load_instrument(instrument, start, end)
+    moves = market.unusual_moves(frame, z_threshold=z_threshold)
+    recent = moves.iloc[-limit:]
+    return {
+        "instrument": frame.attrs["instrument"], "window_start": frame.index[0].date().isoformat(),
+        "window_end": frame.index[-1].date().isoformat(), "z_threshold": z_threshold,
+        "total_flagged": int(len(moves)),
+        "method": "return z-score vs trailing 63-day window (shifted, no look-ahead) or volume > 3x trailing median",
+        "most_recent": [{"date": d.date().isoformat(), **{k: to_jsonable(v) for k, v in row.items()}}
+                        for d, row in recent.iterrows()],
+    }
+
+
+def get_price_history(instrument: str, start=None, end=None, indicators=True) -> pd.DataFrame:
+    """Frame for charts (not JSON-converted; used by the dashboard and API)."""
+    frame = load_instrument(instrument, start, end, min_rows=2)
+    return add_all_indicators(frame) if indicators else frame
+
+
+# ------------------------------------------------------------------ risk
+def get_risk_metrics(instrument: str, start=None, end=None, benchmark: str | None = BENCHMARK,
+                     include_series=False) -> dict:
+    close = _close(instrument, start, end)
+    rets = close.pct_change().dropna()
+    bench = None
+    if benchmark and benchmark != close.name:
+        bench = _close(benchmark, start, end).pct_change().dropna()
+    summary = risk.performance_summary(rets, bench, close.name)
+    logr = market.log_returns(close)
+    out = {
+        "instrument": close.name, "window_start": rets.index[0].date().isoformat(),
+        "window_end": rets.index[-1].date().isoformat(), "n_obs": int(len(rets)),
+        "benchmark": benchmark if bench is not None else None,
+        "metrics": _metrics(summary),
+        "var_95_1d": {m: to_jsonable(risk.value_at_risk(rets, 0.95, m))
+                      for m in ("historical", "gaussian", "cornish-fisher")},
+        "var_99_1d": {m: to_jsonable(risk.value_at_risk(rets, 0.99, m))
+                      for m in ("historical", "gaussian", "cornish-fisher")},
+        "cvar_99_1d": to_jsonable(risk.conditional_var(rets, 0.99)),
+        "log_return_mean_annualised": to_jsonable(logr.mean() * TRADING_DAYS),
+        "rolling_vol_21d_latest": to_jsonable(market.rolling_volatility(rets, 21).iloc[-1]),
+        "rolling_vol_21d_range": [to_jsonable(market.rolling_volatility(rets, 21).min()),
+                                  to_jsonable(market.rolling_volatility(rets, 21).max())],
+        "conventions": "simple daily returns; annualised with 252 days; risk-free rate 6.5%; VaR/CVaR are positive loss fractions",
+    }
+    if include_series:
+        out["series"] = {
+            "drawdown": series_points(risk.drawdown_series(rets)),
+            "rolling_vol_21d": series_points(market.rolling_volatility(rets, 21)),
+            "returns": series_points(rets),
+        }
+    return out
+
+
+def get_portfolio_risk(instruments: list[str], method="equal_weight", weights: dict | None = None,
+                       lookback=252, start=None, end=None, include_series=False) -> dict:
+    """Current allocation + risk decomposition, and a monthly-rebalanced history."""
+    from qtap.portfolio.optimizers import ALLOCATORS, backtest_allocation, ledoit_wolf_cov, risk_contributions
+
+    if len(set(instruments)) < 2:
+        raise ServiceError("a portfolio needs at least 2 distinct instruments")
+    close = pd.concat([_close(i, start, end) for i in dict.fromkeys(instruments)], axis=1, sort=True).dropna()
+    if len(close) < lookback + 60:
+        raise ServiceError(f"need at least {lookback + 60} common rows, got {len(close)}")
+    window = close.pct_change().iloc[-lookback:].dropna()
+    cov = ledoit_wolf_cov(window)
+
+    if weights:
+        w = pd.Series(weights, dtype=float).reindex(close.columns)
+        if w.isna().any() or (w < 0).any() or w.sum() <= 0:
+            raise ServiceError("weights must be non-negative and cover every instrument")
+        w = w / w.sum()
+        method = "custom"
+        target = pd.DataFrame(np.tile(w.values, (len(close), 1)), close.index, close.columns)
+        hist_rets = run_backtest(target, close, rebalance_mask=rebalance_dates(close.index, "ME"),
+                                 name="custom").returns
+    else:
+        if method not in ALLOCATORS:
+            raise ServiceError(f"method must be one of {sorted(ALLOCATORS)}")
+        w = ALLOCATORS[method](window, cov)
+        hist_rets = backtest_allocation(close, method, lookback).returns
+
+    rc = pd.Series(risk_contributions(w, cov), cov.index)
+    port_vol = float(np.sqrt(w.values @ cov.values @ w.values))
+    out = {
+        "method": method, "instruments": list(close.columns), "lookback_days": lookback,
+        "as_of": close.index[-1].date().isoformat(),
+        "weights": to_jsonable(w), "risk_contributions": to_jsonable(rc),
+        "ex_ante_volatility_ann": port_vol,
+        "diversification_ratio": float((w * np.sqrt(np.diag(cov))).sum() / port_vol),
+        "historical_backtest": {
+            "window_start": hist_rets.index[0].date().isoformat(),
+            "rebalance": ("monthly back to the fixed weights" if method == "custom"
+                          else "monthly, trailing-window re-optimisation"),
+            "metrics": _metrics(risk.performance_summary(hist_rets, name=method)),
+        },
+        "average_pairwise_correlation": to_jsonable(
+            window.corr().where(np.triu(np.ones((len(w), len(w)), bool), 1)).stack().dropna().mean()),
+    }
+    if include_series:
+        out["series"] = {"equity": series_points(risk.equity_curve(hist_rets)),
+                         "drawdown": series_points(risk.drawdown_series(hist_rets))}
+        out["correlation"] = to_jsonable(window.corr())
+    return out
+
+
+# ------------------------------------------------------------------ statistics
+def _series_for(instrument, series, start, end):
+    close = _close(instrument, start, end)
+    if series == "log_price":
+        return np.log(close)
+    if series == "log_returns":
+        return market.log_returns(close)
+    if series == "returns":
+        return close.pct_change().dropna()
+    raise ServiceError("series must be 'log_price', 'log_returns' or 'returns'")
+
+
+def run_stationarity(instrument: str, series="log_price", start=None, end=None) -> dict:
+    s = _series_for(instrument, series, start, end)
+    return to_jsonable({"instrument": s.name, "series": series, **st.stationarity_report(s)})
+
+
+def run_distribution(instrument: str, start=None, end=None) -> dict:
+    r = _series_for(instrument, "returns", start, end)
+    return to_jsonable({"instrument": r.name, **st.return_distribution(r)})
+
+
+def run_mean_return_test(instrument: str, start=None, end=None) -> dict:
+    r = _series_for(instrument, "returns", start, end)
+    return to_jsonable({"instrument": r.name, **st.mean_return_test(r)})
+
+
+def run_market_regression(instrument: str, benchmark=BENCHMARK, start=None, end=None) -> dict:
+    y = _series_for(instrument, "returns", start, end)
+    x = _series_for(benchmark, "returns", start, end).rename("market")
+    if y.name == benchmark:
+        raise ServiceError("instrument and benchmark are the same series")
+    res = st.linear_regression(y, x)
+    res.pop("residuals"), res.pop("fitted")
+    c = res["coefficients"]
+    res["alpha_annualised"] = c["const"]["coef"] * TRADING_DAYS
+    res["beta"] = c["market"]["coef"]
+    return to_jsonable({"instrument": y.name, "benchmark": benchmark, "model": "r_i = alpha + beta * r_m + e", **res})
+
+
+def run_correlation(instruments: list[str], method="pearson", start=None, end=None, include_matrix=True) -> dict:
+    if len(set(instruments)) < 2:
+        raise ServiceError("need at least 2 distinct instruments")
+    rets = pd.concat([_close(i, start, end).pct_change() for i in dict.fromkeys(instruments)], axis=1, sort=True)
+    res = st.correlation_analysis(rets, method)
+    if not include_matrix:
+        res.pop("correlation"), res.pop("covariance_annualised")
+    return to_jsonable(res)
+
+
+def run_cointegration(instrument_y: str, instrument_x: str, start=None, end=None) -> dict:
+    y, x = _close(instrument_y, start, end), _close(instrument_x, start, end)
+    return to_jsonable({"y": y.name, "x": x.name, **st.cointegration_test(y, x)})
+
+
+def scan_cointegrated_pairs(start=None, end=None, same_sector_only=True, max_pairs=10) -> dict:
+    """Engle-Granger screen across the snapshot universe (expensive: hundreds of tests)."""
+    from qtap.research.pairs import find_pairs
+
+    close = _panel("close")[UNIVERSE].pipe(_date_slice, start, end).dropna(axis=1)
+    if len(close) < 250:
+        raise ServiceError("need at least 250 rows for a pairs scan")
+    pairs = find_pairs(close, sectors=SECTORS if same_sector_only else None, min_return_corr=0.4)
+    n = close.shape[1]
+    return to_jsonable({
+        "window_start": close.index[0].date().isoformat(), "window_end": close.index[-1].date().isoformat(),
+        "same_sector_only": same_sector_only, "candidates_tested_upper_bound": n * (n - 1) // 2,
+        "pairs": pairs.head(max_pairs).to_dict(orient="records"),
+        "warning": "In-sample screen across many pairs: expect false discoveries. Validate out of sample before use.",
+    })
+
+
+# ------------------------------------------------------------------ backtesting
+def list_strategies() -> dict:
+    return {name: {"defaults": bt.strategy_params(name), "doc": (fn.__doc__ or "").strip().splitlines()[0]}
+            for name, fn in STRATEGIES.items()}
+
+
+def run_strategy_backtest(instrument: str, strategy: str, params: dict | None = None, sizing="full",
+                          sizing_kw: dict | None = None, commission_bps=3.0, slippage_bps=5.0,
+                          start=None, end=None, include_series=False, max_trades=20) -> dict:
+    close = _close(instrument, start, end, min_rows=120)
+    try:
+        run = bt.run_strategy(close, strategy, params, sizing, sizing_kw,
+                              commission_bps=commission_bps, slippage_bps=slippage_bps)
+    except ValueError as exc:
+        raise ServiceError(str(exc)) from exc
+    res = run.result
+    out = {
+        "instrument": close.name, "strategy": strategy,
+        "params": {**bt.strategy_params(strategy), **run.params}, "sizing": run.sizing,
+        "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
+        "execution": "signal at close t, position held from t+1 (1-bar lag)",
+        "window_start": res.returns.index[0].date().isoformat(), "window_end": res.returns.index[-1].date().isoformat(),
+        "metrics": _metrics(run.summary()),
+        "buy_and_hold_metrics": _metrics(risk.performance_summary(run.benchmark_returns, name="buy_and_hold")),
+        "exposure_share_of_days": to_jsonable((res.weights.iloc[:, 0].abs() > 1e-9).mean()),
+        "recent_trades": to_jsonable(run.trades.tail(max_trades).to_dict(orient="records")),
+    }
+    if include_series:
+        out["series"] = {"equity": series_points(res.equity),
+                         "buy_and_hold": series_points(risk.equity_curve(run.benchmark_returns)),
+                         "drawdown": series_points(risk.drawdown_series(res.returns)),
+                         "position": series_points(res.weights.iloc[:, 0])}
+        out["trades"] = to_jsonable(run.trades.to_dict(orient="records"))
+    return out
+
+
+DEFAULT_COMPARISON = [
+    {"strategy": "ma_crossover", "params": {"fast": 50, "slow": 200}, "name": "MA crossover 50/200"},
+    {"strategy": "tsmom", "params": {"lookback": 126, "long_only": True}, "name": "Time-series momentum"},
+    {"strategy": "rsi_reversion", "params": {}, "name": "RSI mean reversion"},
+    {"strategy": "bollinger_reversion", "params": {}, "name": "Bollinger mean reversion"},
+]
+
+
+def run_strategy_comparison(instrument: str, specs: list[dict] | None = None, start=None, end=None,
+                            commission_bps=3.0, slippage_bps=5.0, include_series=False) -> dict:
+    close = _close(instrument, start, end, min_rows=250)
+    specs = specs or DEFAULT_COMPARISON
+    try:
+        table = bt.compare_strategies(close, specs, commission_bps=commission_bps, slippage_bps=slippage_bps)
+    except ValueError as exc:
+        raise ServiceError(str(exc)) from exc
+    out = {
+        "instrument": close.name, "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
+        "common_window_note": "all strategies evaluated from the date the slowest one goes live",
+        "strategies": {col: _metrics(table[col]) for col in table.columns},
+        "ranking_by_sharpe": [c for c in table.loc["Sharpe"].sort_values(ascending=False).index],
+        "caveat": "In-sample comparison with fixed parameters; use validate_strategy_oos for an out-of-sample estimate.",
+    }
+    if include_series:
+        curves = {}
+        for s in specs:
+            run = bt.run_strategy(close, s["strategy"], s.get("params"), s.get("sizing", "full"),
+                                  name=s.get("name"), commission_bps=commission_bps, slippage_bps=slippage_bps)
+            curves[run.result.name] = run.result.returns
+        start_common = max(r.index[0] for r in curves.values())
+        curves["buy_and_hold"] = close.pct_change().dropna()
+        out["series"] = {k: series_points(risk.equity_curve(v.loc[start_common:])) for k, v in curves.items()}
+    return out
+
+
+def run_oos_validation(instrument: str, strategy: str, param_grid: dict, train_fraction=0.7,
+                       objective="Sharpe", start=None, end=None, include_series=False) -> dict:
+    close = _close(instrument, start, end, min_rows=500)
+    try:
+        res = bt.train_test_validation(close, strategy, param_grid, train_fraction, objective)
+    except ValueError as exc:
+        raise ServiceError(str(exc)) from exc
+    degradation = res["train_score"] - res["test_score"]
+    out = {
+        "instrument": close.name, **{k: res[k] for k in ("strategy", "objective", "split_date", "n_candidates",
+                                                         "chosen_params", "train_score", "test_score",
+                                                         "best_possible_test_score", "test_rank")},
+        "score_degradation": degradation,
+        "train_metrics": _metrics(res["train_summary"]), "test_metrics": _metrics(res["test_summary"]),
+        "buy_and_hold_test_metrics": _metrics(res["buy_and_hold_test"]),
+        "candidates": [{"params": p, "train": to_jsonable(a), "test": to_jsonable(b)}
+                       for p, a, b in res["candidates"].itertuples(index=False)],
+        "method": "parameters chosen on the training window only; test window never used for selection",
+    }
+    if include_series:
+        out["series"] = {"test_equity": series_points(risk.equity_curve(res["test_returns"]))}
+    return to_jsonable(out)
+
+
+# ------------------------------------------------------------------ datasets
+def register_dataset(content: bytes, filename: str, name: str | None = None) -> dict:
+    from qtap.db import DatasetRecord, session_scope
+    from qtap.settings import get_settings
+
+    settings = get_settings()
+    if len(content) > settings.max_upload_mb * 1024 * 1024:
+        raise ServiceError(f"file larger than {settings.max_upload_mb} MB")
+    frame, report = parse_ohlcv_csv(content)
+
+    upload_dir = Path(settings.upload_dir)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    with session_scope() as s:
+        rec = DatasetRecord(
+            name=(name or Path(filename).stem)[:120], original_filename=Path(filename).name[:255], path="",
+            rows=report["rows"], start_date=report["start_date"], end_date=report["end_date"],
+            columns=report["columns"], validation_report=report,
+        )
+        s.add(rec)
+        s.flush()
+        # server-chosen file name: the user-supplied name never touches the filesystem
+        path = upload_dir / f"{rec.id}.csv"
+        frame.to_csv(path, index_label="Date")
+        rec.path = path.as_posix()
+        return _dataset_dict(rec)
+
+
+def _dataset_dict(rec) -> dict:
+    return {"id": rec.id, "instrument": f"{DATASET_PREFIX}{rec.id}", "name": rec.name,
+            "original_filename": rec.original_filename, "rows": rec.rows,
+            "start_date": rec.start_date, "end_date": rec.end_date, "columns": rec.columns,
+            "validation_report": rec.validation_report,
+            "created_at": rec.created_at.isoformat() if rec.created_at else None}
+
+
+def list_datasets() -> list[dict]:
+    from qtap.db import DatasetRecord, session_scope
+
+    with session_scope() as s:
+        return [_dataset_dict(r) for r in s.query(DatasetRecord).order_by(DatasetRecord.created_at.desc())]
+
+
+def _load_dataset_frame(dataset_id: str) -> pd.DataFrame:
+    from qtap.db import DatasetRecord, session_scope
+
+    with session_scope() as s:
+        rec = s.get(DatasetRecord, dataset_id)
+        if rec is None:
+            raise ServiceError(f"no dataset with id {dataset_id!r}")
+        path = rec.path
+    return pd.read_csv(path, index_col=0, parse_dates=True).sort_index()

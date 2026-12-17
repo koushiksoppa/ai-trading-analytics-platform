@@ -1,258 +1,337 @@
 # AI Trading Analytics Platform
 
-## Overview
+An agentic AI research platform for systematic equity strategies on the NSE (NIFTY 50
+universe). A tested quantitative engine (technical and risk analytics, statistical tests,
+factor research, statistical arbitrage, portfolio construction, walk-forward ML and a
+cost-aware backtester) is exposed through a REST API, an interactive Streamlit dashboard
+and an **AI research assistant that can only work through validated, deterministic tools**.
 
-AI Trading Analytics Platform is a Python-based stock market analytics application that downloads live market data from Yahoo Finance, calculates technical indicators, performs risk analysis, generates trading insights, and visualizes results through professional charts.
+The guiding rule is **the application calculates; the model explains**. Every number a
+user sees is computed by Python. The LLM selects tools and writes prose, and a grounding
+check flags any figure in its answer that no tool produced.
 
-This project demonstrates practical applications of financial analytics, quantitative trading concepts, data analysis, and software engineering best practices using a modular Python architecture.
+> This is a research platform on historical data. It is not investment advice and it has no
+> broker connection or order execution of any kind.
 
----
-
-## Features
-
-### Market Data
-
-* Download live stock market data from Yahoo Finance
-* Support for NSE, BSE, and global stock symbols
-* Automatic CSV export for historical analysis
-
-### Technical Indicators
-
-* Simple Moving Average (SMA)
-* Exponential Moving Average (EMA)
-* Relative Strength Index (RSI)
-* MACD (Moving Average Convergence Divergence)
-* Bollinger Bands
-
-### Risk Analytics
-
-* Daily Returns Calculation
-* Annualized Volatility
-* Sharpe Ratio
-* Maximum Drawdown
-
-### Trading Insights
-
-* Trend Detection Engine
-* Buy / Hold / Sell Recommendations
-* Momentum Analysis
-
-### Visualization
-
-* Stock Price Charts
-* SMA & EMA Analysis
-* RSI Indicator Chart
-* MACD Indicator Chart
-* Bollinger Bands Visualization
+**Version history.** v1.0 was a set of indicator scripts (charts kept in
+[`docs/v1-screenshots`](docs/v1-screenshots)). v2.0 rebuilt it into the tested `qtap`
+research package. v3.0 adds the statistical research suite, the strategy research layer,
+the agentic AI layer, the API and the dashboard. Architecture and decisions:
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Build log: [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ---
 
-## Project Structure
+## What the platform does
 
-```text
-ai-trading-analytics-platform/
-│
-├── data/
-│   ├── raw/
-│   └── processed/
-│
-├── reports/
-│
-├── screenshots/
-│
-├── notebooks/
-│
-├── src/
-│   ├── analytics/
-│   │   ├── risk_analysis.py
-│   │   └── trend_analysis.py
-│   │
-│   ├── data/
-│   │   └── data_loader.py
-│   │
-│   ├── indicators/
-│   │   ├── sma.py
-│   │   ├── ema.py
-│   │   ├── rsi.py
-│   │   ├── macd.py
-│   │   └── bollinger.py
-│   │
-│   ├── visualization/
-│   │   └── charts.py
-│   │
-│   └── main.py
-│
-├── requirements.txt
-├── README.md
-├── LICENSE
-└── .gitignore
+| Area | Capabilities |
+|---|---|
+| Market research | OHLCV processing, SMA/EMA, Wilder RSI, MACD, Bollinger Bands, ATR, log returns, rolling volatility, volatility regime, look-ahead-free unusual move detection |
+| Risk analytics | CAGR, volatility, Sharpe, Sortino, Calmar, max drawdown, VaR (historical / Gaussian / Cornish-Fisher, 95% and 99%), CVaR, beta, information ratio, portfolio risk contributions and diversification ratio |
+| Statistical research | ADF and KPSS with a reconciled verdict, OLS market model with Newey-West errors, Engle-Granger cointegration with half-life, one-sample and paired t-tests, Jarque-Bera and tail analysis, correlation/covariance |
+| Backtesting | MA crossover, time-series momentum, RSI and Bollinger mean reversion; 1-bar execution lag; commission and slippage; full / fixed-fraction / volatility-target position sizing; trade log; comparison against buy & hold; train/test and walk-forward validation |
+| Portfolio and factor research | 6 allocators (incl. risk parity and HRP), shrunk covariance, 8 alpha factors with IC analysis, pairs trading, purged walk-forward ML |
+| Agentic AI | Five agent capabilities (market, quant, backtest, risk, reporting) under one orchestrator; allowlisted tools with strict input and output validation; human approval for consequential actions; execution traces; FAISS RAG over research documents; grounding check |
+| Interfaces | Streamlit dashboard (7 pages), FastAPI (OpenAPI docs at `/docs`), CLI (`python -m qtap`) |
+| Data | Offline NSE snapshot (32 NIFTY 50 stocks + index, 2015-2026) and validated user-uploaded OHLCV CSVs; SQLite by default, PostgreSQL via `DATABASE_URL` |
+
+## Architecture
+
+```
+ Streamlit dashboard   FastAPI (/docs)   CLI
+          \                 |            /
+           +------ qtap.services (JSON-safe, shared) ------+
+           |                                               |
+   deterministic quant engine                 qtap.ai (agentic layer)
+   indicators, analytics, research,           tools.py      allowlisted, validated tools
+   backtest, portfolio, ml                    agents.py     5 capability bundles + routing
+                                              orchestrator  workflow | LLM tool loop | approvals
+                                              rag.py        FAISS over docs/knowledge + reports
+                                              grounding.py  number-level answer verification
+                                                      |
+                                   SQLAlchemy: datasets, agent runs + traces, approvals
 ```
 
----
+The dashboard, the API and the agents all call the same service layer, so a figure cannot
+differ between them. The API's analysis endpoints execute the same validated tools the
+agents use.
 
-## Installation
+## The agentic AI layer
 
-### Clone the Repository
+**Two modes, one orchestrator.**
+
+1. **Research workflow** (`python -m qtap research TICKER`, dashboard, `POST /research/workflow`).
+   A fixed, deterministic pipeline: the Market Research Agent (overview, unusual moves), then
+   the Quantitative Research Agent (stationarity, distribution, mean-return test, market model),
+   then the Backtesting Agent (strategy comparison, out-of-sample check), then the Risk Analysis
+   Agent (metrics, rule-based risk flags), then the Financial Reporting Agent (structured
+   markdown report). It needs **no API key**. With a key, the reporting agent adds an executive
+   summary written only from a findings digest, and that summary is grounding-checked.
+2. **Research assistant** (dashboard chat, `POST /assistant/ask`, `python -m qtap ask "..."`).
+   OpenAI tool calling restricted to the tools of the agents routed for the question.
+
+**Guard rails** (all enforced in code and covered by tests):
+
+* Only allowlisted tools are callable. An invented tool name ("place_order") is rejected.
+* Tool arguments are parsed by strict Pydantic models (no extra fields, bounded ranges, at
+  most 60 parameter combinations, a regex for instrument names) before any quant code runs.
+* Tool outputs are converted to JSON-safe values and size-capped.
+* Consequential tools (`scan_cointegrated_pairs`, `save_research_report`) never run from the
+  LLM loop. They create a pending approval that a human approves or rejects in the dashboard
+  or through the API.
+* The tool-round limit, history trimming and question length bound the cost of every request.
+* Each run is persisted with a step-by-step execution trace (agent, tool, arguments, status,
+  duration, errors).
+* The grounding check matches every figure in an answer (allowing for rounding and
+  percentages) against tool outputs and flags the rest.
+* RAG retrieval is reference material (definitions, methodology, past studies). The prompt
+  forbids using it in place of a fresh computation.
+* No hardcoded keys: `OPENAI_API_KEY` is read from the environment or `.env` as a `SecretStr`
+  and is never logged, stored or returned.
+
+## Quick start
+
+Tested on **Python 3.11**.
 
 ```bash
-git clone https://github.com/koushiksoppa/ai-trading-analytics-platform.git
-cd ai-trading-analytics-platform
+python -m venv .venv
+source .venv/bin/activate                 # Windows: .venv\Scripts\activate
+pip install -r requirements-lock.txt      # exact, tested dependency versions
+pip install -e . --no-deps
+cp .env.example .env                      # optional: add OPENAI_API_KEY
 ```
-
-### Create Virtual Environment
 
 ```bash
-python -m venv venv
+streamlit run src/qtap/dashboard/app.py   # dashboard  -> http://localhost:8501
+uvicorn qtap.api.main:app --port 8000     # REST API   -> http://localhost:8000/docs
+python -m qtap research RELIANCE.NS       # agentic research report (no key needed)
+python -m qtap ask "Is TCS cointegrated with INFY since 2021?"   # needs OPENAI_API_KEY
+pytest                                    # 105 tests, fully offline
 ```
 
-### Activate Virtual Environment
-
-Windows (Git Bash)
+The v2 research pipelines are unchanged:
 
 ```bash
-source venv/Scripts/activate
+python -m qtap analyze RELIANCE.NS          # technical + risk snapshot from the data snapshot
+python -m qtap analyze RELIANCE.NS --live   # same, freshly downloaded -> reports/live/ (not committed)
+python -m qtap factors | pairs | portfolio | ml | walkforward ^NSEI | all
+python -m qtap download                     # refresh the snapshot (changes every result)
 ```
 
-Windows (CMD)
+### Configuration (`.env`)
 
-```bash
-venv\Scripts\activate
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY` | unset | Enables the assistant and AI summaries |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Chat model used for tool calling |
+| `RAG_EMBEDDINGS` | `local` | `local` (TF-IDF, offline) or `openai` |
+| `DATABASE_URL` | `sqlite:///data/app/qtap.db` | Any SQLAlchemy URL, e.g. PostgreSQL (`pip install -e .[postgres]`) |
+| `API_TOKEN` | unset | If set, the API requires an `X-API-Key` header (except `/health`) |
 
-### Install Dependencies
+### API overview
 
-```bash
-pip install -r requirements.txt
-```
+| Endpoint | Purpose |
+|---|---|
+| `GET /instruments`, `GET /strategies` | Available tickers, uploaded datasets, strategies |
+| `GET /market/{instrument}/overview`, `/history` | Snapshot and OHLCV with indicators |
+| `GET /risk/{instrument}` | Risk metrics |
+| `POST /analysis/{tool}` | Any analysis tool (stationarity, regression, cointegration, backtests, OOS validation, portfolio risk...) with the agents' validation |
+| `POST /datasets` | Upload and validate an OHLCV CSV, then analyse it as `dataset:<id>` |
+| `POST /research/workflow`, `GET /runs/{id}` | Agentic workflow and persisted traces |
+| `POST /assistant/ask` | Research assistant (503 without a key) |
+| `GET /approvals`, `POST /approvals/{id}/decision` | Human approval of consequential actions |
+| `POST /knowledge/search`, `POST /knowledge/documents` | RAG search and document upload |
 
 ---
 
-## Running the Application
+## Example: what the research workflow finds
 
-```bash
-python src/main.py
+`python -m qtap research RELIANCE.NS` on the bundled snapshot (2015 to 2026-12-15) produces
+these deterministic risk flags:
+
+* **HIGH, drawdown:** deep historical drawdown of -45.1% over the analysed window.
+* **MEDIUM, tail risk:** excess kurtosis 8.70. 1.22% of days moved more than 3 standard
+  deviations vs 0.27% under a normal distribution. At 99%, Gaussian VaR (3.88%) understates
+  historical VaR (3.95%).
+* **MEDIUM, strategy:** no tested strategy beat buy & hold on Sharpe ratio (0.51) after costs.
+* **MEDIUM, overfitting:** the MA crossover chosen in-sample (training Sharpe 0.38) had an
+  out-of-sample Sharpe of -0.19.
+
+| Strategy (net of 8 bps/turnover) | CAGR | Sharpe | Max drawdown |
+|---|---|---|---|
+| MA crossover 50/200 | 9.5% | 0.23 | -45.5% |
+| Time-series momentum | 4.2% | -0.11 | -27.2% |
+| RSI mean reversion | 4.8% | -0.07 | -34.2% |
+| Bollinger mean reversion | 3.9% | -0.11 | -34.2% |
+| Buy & hold | 18.1% | 0.51 | -45.1% |
+
+This is the intended behaviour. The platform reports negative findings as plainly as positive
+ones, and the AI layer cannot describe a strategy as profitable unless the evidence shows it.
+
+## Research results from the quant engine
+
+Generated by `python -m qtap all` from the committed snapshot. Full reports are in [`reports/`](reports).
+
+### Key results (out of sample, net of costs)
+
+#### 1. Portfolio construction - monthly rebalance, 252-day window, Ledoit-Wolf covariance
+
+| | Equal weight | Inverse vol | Min variance | Max Sharpe | Risk parity | HRP | NIFTY 50 |
+|---|---|---|---|---|---|---|---|
+| CAGR | 18.0% | 17.5% | 15.2% | 10.5% | 17.2% | 17.0% | 11.7% |
+| Sharpe | 0.74 | 0.73 | 0.65 | 0.30 | 0.73 | 0.73 | 0.36 |
+| Max drawdown | -34.4% | -33.3% | **-26.7%** | -34.3% | -31.8% | -30.2% | -38.4% |
+| Beta | 0.90 | 0.88 | 0.69 | 0.78 | 0.84 | 0.82 | 1.00 |
+
+* Risk-based allocators (risk parity, HRP, min variance) cut drawdowns 3-8 points versus equal
+  weight while keeping most of the return.
+* **Max Sharpe is the worst method** even with shrunk expected returns: estimation error in the
+  mean vector dominates, and it trades 6x a year. This is the classic argument for risk-based
+  allocation.
+* All universe portfolios beat the index partly because of **survivorship bias**: the universe is
+  *today's* NIFTY 50 members. See [limitations](#limitations).
+
+![Allocation methods](reports/figures/portfolio_equity.png)
+
+#### 2. Statistical arbitrage - pairs trading (2021-2026)
+
+| | Naive data-mined pairs | Sector-constrained, re-formed yearly | NIFTY 50 |
+|---|---|---|---|
+| CAGR | -7.1% | **+3.2%** | 11.1% |
+| Max drawdown | -39.3% | **-8.8%** | -17.2% |
+| Beta to NIFTY | -0.16 | **-0.04** | 1.00 |
+| Positive years | 1 / 6 | **5 / 6** | 5 / 6 |
+
+Screening all 465 pairs for cointegration surfaces economically unrelated "pairs"
+(e.g. a cement company against a power utility). Those relationships are false discoveries and
+lose money out of sample. Three changes made the strategy work:
+
+1. Only test same-sector pairs whose daily-return correlation is above 0.4.
+2. Re-select pairs every year from the trailing 3 years.
+3. Freeze the hedge ratio at the formation-period estimate instead of a noisy rolling one.
+
+The result is a near-zero-beta return stream with a small drawdown. Its excess return over the
+6.5% risk-free rate is still negative, so it is a diversifier rather than a stand-alone strategy.
+
+![Pairs](reports/figures/pairs_equity.png)
+
+#### 3. Cross-sectional factors (IC on next 5-day returns, 2015-2026)
+
+| Factor | Mean rank IC | t-stat | Q5-Q1 gross / yr |
+|---|---|---|---|
+| RSI reversion | 0.029 | 2.9 | 16.0% |
+| Short-term reversal (5d) | 0.029 | 3.0 | 16.9% |
+| Amihud illiquidity | 0.013 | 1.5 | 7.8% |
+| 12-1 momentum | 0.010 | 0.9 | -0.7% |
+| Distance to 52-week high | -0.019 | -1.7 | -9.9% |
+
+* Short-horizon **reversal** is the only statistically significant effect in Indian large caps.
+  Momentum is weak.
+* The gross quintile spread is large, but the long/short portfolio needs about 49x annual
+  turnover. After 8 bps of costs per trade, almost nothing is left. Smoothing the composite score
+  (5-day EWMA) halves turnover. The factor tilt is more useful inside a long-only book: the
+  long-only RSI-reversion portfolio returned 19.2% CAGR with Sharpe 0.78 vs 0.36 for NIFTY in the
+  second half of the sample.
+* Factors for the composite were selected on 2015-2020 only and evaluated on 2021-2026.
+
+#### 4. Walk-forward ML stock selection
+
+Gradient-boosted trees predict whether each stock beats the cross-sectional median over the
+next 5 days. The model is re-fit every year on an expanding window, and the training labels that
+overlap each test block are purged, with a 5-day embargo.
+
+* Pooled out-of-sample **AUC 0.506**, IC 0.011 (t = 1.2). The signal is real but very weak, and
+  transaction costs consume it in a long/short form.
+* This is the expected outcome for daily-bar price features on liquid large caps. The value of
+  the module is the leakage-free evaluation framework, which is reusable for richer
+  features (fundamentals, order flow, alternative data).
+
+#### 5. Walk-forward timing on NIFTY 50
+
+| | MA crossover (walk-forward) | MA crossover (in-sample best) | Buy & hold |
+|---|---|---|---|
+| CAGR | 11.0% | 11.3% | 10.8% |
+| Sharpe | 0.41 | 0.45 | 0.31 |
+| Max drawdown | **-12.8%** | -12.8% | -38.4% |
+
+Trend timing roughly matches buy-and-hold returns with a third of the drawdown. The gap between
+the in-sample optimum and the walk-forward result is the overfitting premium.
+
+---
+
+## Methodology safeguards
+
+* **No look-ahead.** Target weights decided at close *t* are applied to returns from *t+1*.
+  A unit test proves a same-day signal earns nothing once lagged.
+* **Realistic portfolio mechanics.** Weights drift with prices between rebalances, and costs are
+  charged on actual turnover (3 bps commission + 5 bps slippage).
+* **Out-of-sample everything.** Walk-forward parameter selection, yearly pair re-formation,
+  factor selection on the first half only, and purged/embargoed ML training.
+* **Robustness checks.** Parameter-sensitivity heatmaps, IC decay across horizons, rolling IC
+  and calendar-year breakdowns.
+* **AI cannot invent metrics.** Tools compute, the model explains, and the grounding check
+  flags unsupported figures. Tests run the assistant loop against a scripted fake LLM to
+  verify routing, rejection of invalid tools and arguments, approval gating and grounding.
+* **Train/test separation is tested.** Scrambling the test period does not change which
+  parameters are selected.
+
+## Project structure
+
+```
+src/qtap/
+├── data/                    # NSE snapshot loader, Yahoo download, uploaded-CSV validation
+├── indicators/technical.py  # SMA, EMA, RSI, MACD, Bollinger, ATR
+├── analytics/               # risk metrics, market analytics, trend classification
+├── backtest/                # engine, strategies, walk-forward, research (sizing, trades, OOS)
+├── research/                # statistics, factors, factor evaluation, pairs trading
+├── portfolio/optimizers.py  # covariance estimators + 6 allocators
+├── ml/                      # features, purged walk-forward model
+├── reporting/               # matplotlib charts + markdown reports (v2 pipelines)
+├── ai/                      # tools, agents, orchestrator, rag, grounding, trace, llm
+├── api/main.py              # FastAPI backend
+├── dashboard/               # Streamlit app + Plotly charts
+├── services.py              # shared JSON-safe service layer
+├── settings.py, db.py       # env configuration, SQLAlchemy models
+├── pipelines.py             # v2 end-to-end studies
+└── __main__.py              # CLI
+docs/knowledge/              # RAG corpus: metrics, methodology, statistical tests, limitations
+tests/                       # 105 tests: quant, statistics, services, AI layer, API, dashboard
+reports/                     # generated v2 research reports and figures
 ```
 
-Example:
+## Limitations
 
-```text
-Enter Stock Symbol: RELIANCE.NS
-```
+* **Survivorship bias.** The universe is the current NIFTY 50 membership, so stocks that were
+  dropped from the index are missing. This inflates long-only and equal-weight results versus
+  the index. A point-in-time constituent list would fix it.
+* Daily bars only. Costs are a linear bps model with no market-impact or borrow costs for the
+  short leg (Indian single-stock shorting is in practice done via futures).
+* Yahoo Finance data is not institutional-grade (corporate-action adjustments, occasional gaps).
+* The trend label is a descriptive indicator rule. It has not been validated as a signal.
+* The grounding check verifies that numbers *exist* in tool outputs. It cannot prove an
+  explanation is correct, and a low-precision number can match an unrelated value by
+  coincidence.
+* The live assistant has been tested against a scripted fake client. Answer quality with a
+  real model depends on the model and has not been benchmarked here.
+* The API has optional shared-token auth, not user accounts. It is intended for local or
+  private deployment.
 
-Supported examples:
+## Roadmap
 
-```text
-RELIANCE.NS
-TCS.NS
-INFY.NS
-HDFCBANK.NS
-SBIN.NS
-```
-
----
-
-## Sample Output
-
-```text
-============================================================
-AI TRADING ANALYTICS PLATFORM
-============================================================
-
-Stock: RELIANCE.NS
-Current Price: 1309.50
-RSI: 48.65
-Trend: NEUTRAL
-Recommendation: HOLD
-Volatility: 20.31%
-Sharpe Ratio: -0.55
-Maximum Drawdown: -20.58%
-============================================================
-```
-
----
-
-## Screenshots
-
-### Price Analysis
-
-![Price Analysis](screenshots/closing-price.png)
-
-### RSI Indicator
-
-![RSI Indicator](screenshots/rsi-indicator.png)
-
-### MACD Indicator
-
-![MACD Indicator](screenshots/macd-indicator.png)
-
-### Bollinger Bands
-
-![Bollinger Bands](screenshots/bollinger-bands.png)
-
----
-
-## Technologies Used
-
-* Python
-* Pandas
-* NumPy
-* Matplotlib
-* Yahoo Finance API (yfinance)
-
----
-
-## Financial Concepts Covered
-
-### Technical Analysis
-
-* Trend Following
-* Momentum Analysis
-* Volatility Analysis
-
-### Quantitative Finance
-
-* Risk Measurement
-* Sharpe Ratio
-* Drawdown Analysis
-
-### Trading Indicators
-
-* SMA
-* EMA
-* RSI
-* MACD
-* Bollinger Bands
-
----
-
-## Future Enhancements (Version 1.1)
-
-* Portfolio Analytics Dashboard
-* Multi-Stock Comparison
-* PDF Report Generation
-* Candlestick Chart Analysis
-* Risk-Adjusted Portfolio Allocation
-
-### Future AI/ML Roadmap
-
-* Machine Learning Price Forecasting
-* LSTM-based Prediction Models
-* XGBoost Trading Signals
-* Sentiment Analysis from Financial News
-* Reinforcement Learning Trading Agent
+* Point-in-time index membership and sector-neutral factor portfolios
+* Intraday data and an event-driven execution simulator
+  (see [futures-derivatives-strategy-backtesting](https://github.com/koushiksoppa/futures-derivatives-strategy-backtesting))
+* Fundamental and sentiment features for the ML pipeline
+* An evaluation set of research questions to benchmark assistant answers with real models
+* Paper-trading simulation fed by the research workflow (still no live execution)
 
 ---
 
 ## Author
 
 **Koushik Soppa**
-
-Aspiring Quantitative Analyst | Data Analyst | AI & Trading Enthusiast
-
+Aspiring Quantitative Researcher | Data Analyst | Trading Systems
 GitHub: https://github.com/koushiksoppa
-
----
 
 ## License
 
-This project is licensed under the MIT License.
+MIT - see [LICENSE](LICENSE).
