@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     knowledge_upload_dir: Path = APP_DATA_DIR / "knowledge"
     max_upload_mb: float = Field(default=10.0, gt=0, le=100)
 
+    # optional shared secret for the REST API (X-API-Key header); unset = open (local use only)
+    api_token: SecretStr | None = None
+
     # agent guard rails
     max_tool_rounds: int = Field(default=6, ge=1, le=15)
     max_tool_output_chars: int = Field(default=12_000, ge=1_000)
