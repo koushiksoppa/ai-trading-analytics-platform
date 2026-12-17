@@ -34,3 +34,6 @@ reports/live/
 *.egg-info/
 build/
 dist/
+
+# Runtime app data (SQLite DB, uploads, saved AI reports)
+data/app/
