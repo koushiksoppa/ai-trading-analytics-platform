@@ -241,7 +241,7 @@ def return_distribution(returns, alpha=0.05) -> dict:
     if kurt > 1:
         text += (f"Excess kurtosis {kurt:.2f} indicates fat tails: {beyond_3sd:.2%} of days moved "
                  f"more than 3 standard deviations vs {normal_3sd:.2%} under a normal distribution, "
-                 "so Gaussian VaR understates tail risk.")
+                 "so a normal model understates how often extreme moves occur.")
     else:
         text += f"Tails are close to normal (excess kurtosis {kurt:.2f})."
     return {
