@@ -1,0 +1,150 @@
+"""Plotly chart builders for the dashboard.
+
+Conventions: categorical colours in a fixed slot order, validated for colour-vision
+deficiency on both light and dark surfaces. Colour follows the entity, never its
+rank. One y-axis per chart (indicators get their own panel), 2px lines and
+unified hover. Every multi-series chart has a legend, and the dashboard shows a
+table view next to it.
+"""
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+
+# validated reference palette: (light, dark) steps per slot
+SERIES = [("#2a78d6", "#3987e5"), ("#eb6834", "#d95926"), ("#1baf7a", "#199e70"),
+          ("#eda100", "#c98500"), ("#e87ba4", "#d55181"), ("#008300", "#008300"),
+          ("#4a3aa7", "#9085e9"), ("#e34948", "#e66767")]
+NEUTRAL = ("#8a8984", "#8a8984")
+DIVERGING_MID = ("#f0efec", "#383835")
+STATUS = {"high": "#d03b3b", "medium": "#ec835a", "low": "#fab219", "ok": "#0ca30c"}
+
+
+def colour(slot: int, dark=False) -> str:
+    return SERIES[slot % len(SERIES)][int(dark)]
+
+
+def _layout(fig, title=None, y_title=None, height=360, percent=False, log=False):
+    fig.update_layout(
+        # title pinned to the top edge, legend in its own row between title and plot
+        title=dict(text=title, x=0, y=1, yref="container", yanchor="top", pad=dict(t=8),
+                   font=dict(size=14)) if title else None,
+        height=height, margin=dict(l=10, r=10, t=76 if title else 36, b=10),
+        hovermode="x unified", legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0,
+                                                traceorder="normal"),
+        xaxis=dict(showgrid=False), yaxis=dict(title=y_title, gridcolor="rgba(128,128,128,0.15)", zeroline=False),
+    )
+    if percent:
+        fig.update_yaxes(tickformat=".0%")
+    if log:
+        fig.update_yaxes(type="log")
+    return fig
+
+
+def lines(series: dict, title=None, y_title=None, dark=False, percent=False, log=False, slots=None,
+          height=360):
+    """``series``: name -> {'dates': [...], 'values': [...]} or a pandas Series.
+
+    ``slots`` pins each name to a palette slot so colours stay stable across filters.
+    """
+    fig = go.Figure()
+    for i, (name, s) in enumerate(series.items()):
+        x, y = (s.index, s.values) if isinstance(s, pd.Series) else (s["dates"], s["values"])
+        slot = (slots or {}).get(name, i)
+        c = NEUTRAL[int(dark)] if slot is None else colour(slot, dark)
+        fig.add_trace(go.Scatter(x=x, y=y, name=name, mode="lines", line=dict(width=2, color=c),
+                                 hovertemplate="%{y:.2%}<extra>%{fullData.name}</extra>" if percent else None))
+    return _layout(fig, title, y_title, height, percent, log)
+
+
+def price_with_indicators(df: pd.DataFrame, title=None, dark=False):
+    fig = go.Figure()
+    if {"BB_Upper", "BB_Lower"}.issubset(df.columns):
+        band = colour(0, dark)
+        fig.add_trace(go.Scatter(x=df.index, y=df["BB_Upper"], line=dict(width=0), showlegend=False,
+                                 hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=df.index, y=df["BB_Lower"], line=dict(width=0), fill="tonexty",
+                                 fillcolor=_alpha(band, 0.12), name="Bollinger band (20, 2σ)", hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["Close"], name="Close", line=dict(width=2, color=colour(0, dark))))
+    for slot, col, label in ((1, "SMA_50", "SMA 50"), (2, "SMA_200", "SMA 200")):
+        if col in df and df[col].notna().any():
+            fig.add_trace(go.Scatter(x=df.index, y=df[col], name=label, line=dict(width=1.5, color=colour(slot, dark))))
+    return _layout(fig, title, "Price", 420)
+
+
+def rsi_panel(df, dark=False):
+    fig = go.Figure(go.Scatter(x=df.index, y=df["RSI"], name="RSI (14)", line=dict(width=2, color=colour(0, dark))))
+    for level in (30, 70):
+        fig.add_hline(y=level, line=dict(width=1, dash="dot", color=NEUTRAL[int(dark)]),
+                      annotation_text=str(level), annotation_position="right")
+    fig.update_yaxes(range=[0, 100])
+    return _layout(fig, "RSI (14), Wilder", None, 220)
+
+
+def macd_panel(df, dark=False):
+    fig = go.Figure()
+    hist = df["Histogram"]
+    fig.add_trace(go.Bar(x=df.index, y=hist, name="Histogram", marker_color=np.where(
+        hist >= 0, colour(2, dark), colour(1, dark)), marker_line_width=0, opacity=0.6))
+    fig.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD", line=dict(width=2, color=colour(0, dark))))
+    fig.add_trace(go.Scatter(x=df.index, y=df["Signal"], name="Signal", line=dict(width=1.5, color=colour(3, dark))))
+    return _layout(fig, "MACD (12, 26, 9)", None, 240)
+
+
+def drawdown(points, title="Drawdown", dark=False, slot=0):
+    fig = go.Figure(go.Scatter(x=points["dates"], y=points["values"], fill="tozeroy", name="Drawdown",
+                               line=dict(width=1.5, color=colour(slot, dark)),
+                               fillcolor=_alpha(colour(slot, dark), 0.15), hovertemplate="%{y:.1%}"))
+    return _layout(fig, title, None, 240, percent=True)
+
+
+def bars(values: dict, title=None, percent=False, dark=False, slot=0, horizontal=True):
+    s = pd.Series(values, dtype=float).sort_values()
+    trace = (go.Bar(x=s.values, y=s.index, orientation="h") if horizontal else go.Bar(x=s.index, y=s.values))
+    trace.marker = dict(color=colour(slot, dark), line=dict(width=0))
+    trace.hovertemplate = ("%{x:.1%}" if horizontal else "%{y:.1%}") if percent else None
+    fig = _layout(go.Figure(trace), title, None, max(220, 28 * len(s) + 60))
+    fig.update_layout(hovermode="closest", bargap=0.25)
+    if percent:
+        fig.update_xaxes(tickformat=".0%") if horizontal else fig.update_yaxes(tickformat=".0%")
+    return fig
+
+
+def correlation_heatmap(corr: pd.DataFrame, dark=False):
+    blue, red, mid = colour(0, dark), colour(7, dark), DIVERGING_MID[int(dark)]
+    fig = go.Figure(go.Heatmap(z=corr.values, x=corr.columns, y=corr.index, zmin=-1, zmax=1,
+                               colorscale=[[0, red], [0.5, mid], [1, blue]], xgap=2, ygap=2,
+                               text=np.round(corr.values, 2), texttemplate="%{text}",
+                               hovertemplate="%{y} / %{x}: %{z:.2f}<extra></extra>"))
+    fig.update_layout(height=max(300, 40 * len(corr) + 80), margin=dict(l=10, r=10, t=10, b=10))
+    return fig
+
+
+def return_histogram(returns: pd.Series, dark=False):
+    r = returns.dropna()
+    fig = go.Figure(go.Histogram(x=r, nbinsx=80, histnorm="probability density", name="Daily returns",
+                                 marker=dict(color=colour(0, dark), line=dict(width=0)), opacity=0.75))
+    x = np.linspace(r.min(), r.max(), 300)
+    pdf = np.exp(-0.5 * ((x - r.mean()) / r.std()) ** 2) / (r.std() * np.sqrt(2 * np.pi))
+    fig.add_trace(go.Scatter(x=x, y=pdf, name="Normal fit (same mean/std)",
+                             line=dict(width=2, color=colour(1, dark))))
+    fig.update_xaxes(tickformat=".0%")
+    fig.update_layout(hovermode="closest")
+    return _layout(fig, "Return distribution vs normal", "Density", 320)
+
+
+def regression_scatter(x: pd.Series, y: pd.Series, alpha: float, beta: float, dark=False):
+    fig = go.Figure(go.Scattergl(x=x, y=y, mode="markers", name="Daily returns",
+                                 marker=dict(size=4, color=colour(0, dark), opacity=0.35)))
+    xs = np.array([x.min(), x.max()])
+    fig.add_trace(go.Scatter(x=xs, y=alpha + beta * xs, name=f"Fit: beta {beta:.2f}",
+                             line=dict(width=2, color=colour(1, dark))))
+    fig.update_xaxes(tickformat=".0%", title="Benchmark return")
+    fig.update_yaxes(tickformat=".0%")
+    fig.update_layout(hovermode="closest")
+    return _layout(fig, "Market model", "Asset return", 340)
+
+
+def _alpha(hex_colour: str, a: float) -> str:
+    h = hex_colour.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
