@@ -156,3 +156,31 @@ def test_pair_positions_state_machine():
     z = pd.Series([0, -2.5, -1.0, -0.2, 0.0, 2.5, 1.0, 0.3, 0, 5.0])
     pos = pair_positions(z, entry_z=2, exit_z=0.5, stop_z=4)
     assert list(pos) == [0, 1, 1, 0, 0, -1, -1, 0, 0, 0]
+
+
+# ------------------------------------------------------------------ pipelines
+def test_live_analyze_never_overwrites_committed_figures(tmp_path, monkeypatch):
+    from qtap import pipelines
+    from qtap.data.loader import load_ohlcv
+
+    figures, live = tmp_path / "figures", tmp_path / "live"
+    monkeypatch.setattr(pipelines, "FIGURES_DIR", figures)
+    monkeypatch.setattr(pipelines, "LIVE_DIR", live)
+    monkeypatch.setattr(pipelines, "download_stock_data", lambda t, p: load_ohlcv(t).iloc[-300:])
+
+    pipelines.run_analyze("RELIANCE.NS", live=True)
+    assert (live / "analyze_RELIANCE_NS.png").exists()
+    assert not figures.exists()
+
+
+def test_beta_alignment_emits_no_pandas_warning():
+    import warnings
+
+    # partially overlapping date sets trigger pandas' concat-sorting deprecation
+    a = pd.Series([0.01, -0.02, 0.03, 0.01],
+                  pd.to_datetime(["2024-01-02", "2024-01-03", "2024-01-05", "2024-01-08"]))
+    b = pd.Series([0.02, -0.01, 0.01, 0.02],
+                  pd.to_datetime(["2024-01-03", "2024-01-04", "2024-01-05", "2024-01-08"]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert np.isfinite(risk.beta(a, b))

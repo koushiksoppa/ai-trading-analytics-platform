@@ -87,7 +87,7 @@ def conditional_var(returns, level=0.95):
 
 
 def beta(returns, benchmark_returns):
-    df = pd.concat([returns, benchmark_returns], axis=1).dropna()
+    df = pd.concat([returns, benchmark_returns], axis=1, sort=True).dropna()
     if len(df) < 2:
         return np.nan
     cov = np.cov(df.iloc[:, 0], df.iloc[:, 1])

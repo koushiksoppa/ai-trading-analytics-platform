@@ -4,6 +4,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data" / "raw"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 FIGURES_DIR = REPORTS_DIR / "figures"
+# live (downloaded) analyses go here so they never overwrite committed reports
+LIVE_DIR = REPORTS_DIR / "live"
 
 TRADING_DAYS = 252
 RISK_FREE_RATE = 0.065  # approx. Indian 1y T-bill yield, annualised

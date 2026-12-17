@@ -10,7 +10,7 @@ from qtap.analytics.trend import analyze_trend
 from qtap.backtest.engine import run_backtest, rebalance_dates, signal_to_weights
 from qtap.backtest.strategies import ma_crossover, time_series_momentum
 from qtap.backtest.walkforward import walk_forward
-from qtap.config import UNIVERSE, BENCHMARK, RISK_FREE_RATE
+from qtap.config import UNIVERSE, BENCHMARK, RISK_FREE_RATE, FIGURES_DIR, LIVE_DIR
 from qtap.data.loader import load_panel, load_ohlcv, download_stock_data
 from qtap.indicators.technical import add_all_indicators
 from qtap.reporting import charts
@@ -54,7 +54,8 @@ def run_analyze(ticker="RELIANCE.NS", live=False, period="2y"):
     print("=" * 60)
 
     safe = ticker.replace(".", "_").replace("^", "")
-    path = charts.plot_price_indicators(data, ticker, f"analyze_{safe}")
+    out_dir = LIVE_DIR if live else FIGURES_DIR
+    path = charts.plot_price_indicators(data, ticker, f"analyze_{safe}", out_dir)
     print(f"Chart saved: {path}")
     return trend, stats
 

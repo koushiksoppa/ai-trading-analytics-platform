@@ -43,7 +43,7 @@ def plot_equity_and_drawdown(returns: dict, name, title, log=True):
     return _save(fig, name)
 
 
-def plot_price_indicators(data, ticker, name):
+def plot_price_indicators(data, ticker, name, out_dir=FIGURES_DIR):
     fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=True,
                              gridspec_kw={"height_ratios": [3, 1, 1]})
     ax = axes[0]
@@ -63,7 +63,7 @@ def plot_price_indicators(data, ticker, name):
     axes[2].plot(data["Signal"], lw=0.9, label="Signal")
     axes[2].bar(data.index, data["Histogram"], color="grey", alpha=0.5)
     axes[2].legend(loc="upper left", fontsize=8)
-    return _save(fig, name)
+    return _save(fig, name, out_dir)
 
 
 def plot_ic_bars(ic_table, name, title="Mean daily rank IC by factor"):
