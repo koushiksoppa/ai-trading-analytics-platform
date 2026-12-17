@@ -35,17 +35,33 @@ so every result can be reproduced offline. Refresh with `python -m qtap download
 
 ## Quick start
 
+Tested on **Python 3.11** (CI runs on every push).
+
 ```bash
-pip install -e .            # or: pip install -r requirements.txt
-python -m qtap analyze RELIANCE.NS          # technical + risk snapshot (add --live to download)
+python -m venv .venv
+source .venv/bin/activate                 # Windows: .venv\Scripts\activate
+pip install -r requirements-lock.txt      # exact, tested dependency versions
+pip install -e . --no-deps                # makes `python -m qtap` importable
+```
+
+`requirements.txt` / `pyproject.toml` hold the minimum versions if you prefer to resolve
+dependencies yourself (`pip install -e .`). The `pip install -e .` step is required either way:
+without it, run commands with `PYTHONPATH=src`.
+
+```bash
+python -m qtap analyze RELIANCE.NS          # technical + risk snapshot from the data snapshot
+python -m qtap analyze RELIANCE.NS --live   # same, freshly downloaded -> reports/live/ (not committed)
 python -m qtap factors                      # factor research
 python -m qtap pairs                        # statistical arbitrage
 python -m qtap portfolio                    # allocation methods
 python -m qtap ml                           # walk-forward ML
 python -m qtap walkforward ^NSEI            # timing strategies, walk-forward
 python -m qtap all                          # everything -> reports/*.md
-pytest                                      # 19 unit tests
+pytest                                      # 21 unit tests
 ```
+
+All committed reports regenerate identically from the committed data snapshot.
+`python -m qtap download` refreshes the snapshot from Yahoo Finance, which changes every result.
 
 ---
 

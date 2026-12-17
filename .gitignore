@@ -26,3 +26,11 @@ Thumbs.db
 .pytest_cache/
 .mypy_cache/
 .cache/
+
+# Live analysis output (python -m qtap analyze --live)
+reports/live/
+
+# Packaging
+*.egg-info/
+build/
+dist/
