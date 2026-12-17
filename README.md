@@ -31,7 +31,8 @@ the agentic AI layer, the API and the dashboard. Architecture and decisions:
 | Backtesting | MA crossover, time-series momentum, RSI and Bollinger mean reversion; 1-bar execution lag; commission and slippage; full / fixed-fraction / volatility-target position sizing; trade log; comparison against buy & hold; train/test and walk-forward validation |
 | Portfolio and factor research | 6 allocators (incl. risk parity and HRP), shrunk covariance, 8 alpha factors with IC analysis, pairs trading, purged walk-forward ML |
 | Agentic AI | Five agent capabilities (market, quant, backtest, risk, reporting) under one orchestrator; allowlisted tools with strict input and output validation; human approval for consequential actions; execution traces; FAISS RAG over research documents; grounding check |
-| Interfaces | Streamlit dashboard (7 pages), FastAPI (OpenAPI docs at `/docs`), CLI (`python -m qtap`) |
+| Index options | NIFTY / BANKNIFTY: Black-Scholes pricing, Greeks, implied volatility, date-aware contract specs, 7 strategies with exact payoff analysis, option-chain CSV validation, multi-leg backtester with costs and expiry settlement (historical or clearly labelled simulated data) |
+| Interfaces | Streamlit dashboard (8 pages), FastAPI (OpenAPI docs at `/docs`), CLI (`python -m qtap`) |
 | Data | Offline NSE snapshot (32 NIFTY 50 stocks + index, 2015-2026) and validated user-uploaded OHLCV CSVs; SQLite by default, PostgreSQL via `DATABASE_URL` |
 
 ## Architecture
@@ -105,7 +106,7 @@ streamlit run src/qtap/dashboard/app.py   # dashboard  -> http://localhost:8501
 uvicorn qtap.api.main:app --port 8000     # REST API   -> http://localhost:8000/docs
 python -m qtap research RELIANCE.NS       # agentic research report (no key needed)
 python -m qtap ask "Is TCS cointegrated with INFY since 2021?"   # needs OPENAI_API_KEY
-pytest                                    # 105 tests, fully offline
+pytest                                    # 163 tests, fully offline
 ```
 
 The v2 research pipelines are unchanged:
@@ -166,6 +167,133 @@ these deterministic risk flags:
 
 This is the intended behaviour. The platform reports negative findings as plainly as positive
 ones, and the AI layer cannot describe a strategy as profitable unless the evidence shows it.
+
+## Index options engine (NIFTY / BANKNIFTY)
+
+`src/qtap/options/` is a research and backtesting engine for NSE index options. It reuses
+QTAP's risk metrics, dashboard and test infrastructure. It analyses historical or simulated
+prices only and never places orders.
+
+| Module | What it does |
+|---|---|
+| `pricing.py` | Black-Scholes-Merton call/put prices; delta, gamma, theta (per year and per calendar day), vega, rho; implied volatility by Brent's method; ACT/365 time to the 15:30 IST expiry |
+| `contracts.py` + `contract_specs.json` | Date-aware lot sizes, strike steps, weekly/monthly expiry rules and holiday adjustment; ATM/ITM/OTM classification |
+| `strategies.py` | Long Call, Long Put, Bull Call Spread, Bear Put Spread, Iron Condor, Long Straddle, Long Strangle: net premium, exact max profit/loss, breakevens, payoff curves at and before expiry |
+| `data.py` | Validating option-chain CSV loader; `HistoricalChain` (your data) and `SimulatedChain` (model prices) behind one interface |
+| `costs.py` | Configurable brokerage, STT, exchange, SEBI, stamp duty, GST; bid-ask spread and slippage fill model |
+| `backtest.py` | Multi-leg backtester: entry signals, contract selection, fixed or risk-based sizing, stop-loss / profit-target / time exits, expiry settlement, trade log, equity and drawdown |
+| `service.py` | JSON-safe functions used by the dashboard (every result carries `data_source`) |
+
+### Pricing and Greeks methodology
+
+* Black-Scholes-Merton with continuous dividend yield `q`. Pricing off the futures price with
+  `q = r` gives Black-76.
+* Expiry is the 15:30 IST close on the expiry date. A daily bar on the expiry date has T = 0
+  and is valued at intrinsic value.
+* Degenerate cases are exact: T = 0 gives intrinsic value, and zero volatility gives the
+  discounted forward intrinsic value. Invalid inputs raise errors instead of returning NaN.
+* Implied volatility uses Brent's method between 0.01% and 500%. Prices outside the
+  no-arbitrage bounds, and options at expiry, are rejected with a reason.
+* Greeks are verified against finite differences. Vega and rho are also reported per 1
+  percentage point.
+* **Black-Scholes limits for Indian index options:** NIFTY and BANKNIFTY options are European
+  and cash-settled, which fits the model. Constant volatility does not: real chains show a
+  volatility skew and event premia (budget, elections, RBI policy). Weekly options are
+  dominated by gamma and jump risk, and theta here uses calendar days.
+
+### Data: historical versus simulated
+
+| | HISTORICAL | SIMULATED |
+|---|---|---|
+| Source | Your option-chain CSV | Black-Scholes prices from a historical **index** series |
+| Volatility | Observed (or solved from prices) per strike | One flat value: trailing 21-day realised vol x multiplier |
+| Skew, event premia, liquidity | As in the data | None |
+| What results mean | Backtest on recorded prices (still subject to the fill/cost model) | How a strategy behaves under model prices; **not** what it would have earned on NSE |
+
+**No historical option-chain data ships with the repository.** NIFTY can be simulated from the
+bundled `^NSEI` series. BANKNIFTY has no bundled index series: upload BANKNIFTY daily index
+closes as a dataset to simulate it, or upload a BANKNIFTY option-chain CSV. The dashboard says
+so explicitly and never substitutes NIFTY data.
+
+### Historical CSV format
+
+Required columns: `timestamp, underlying, expiry, strike, option_type, close, underlying_price`.
+Optional: `open, high, low, volume, open_interest, implied_volatility, bid, ask`. Common
+aliases are accepted (`date`, `symbol`, `strike_price`, `CE`/`PE`, `ltp`, `oi`, `iv`, `spot`),
+and IV may be decimal or percent.
+
+```csv
+timestamp,underlying,expiry,strike,option_type,open,high,low,close,volume,open_interest,implied_volatility,underlying_price
+2024-01-10,NIFTY,2024-01-25,21500,CE,118.0,131.5,110.2,120.5,152340,1843200,14.2,21618.7
+2024-01-10,NIFTY,2024-01-25,21500,PE,35.0,41.0,28.4,30.0,98110,2210400,15.1,21618.7
+```
+
+(The rows above only illustrate the format. They are not real quotes.)
+
+The loader drops and counts rows that are unusable: unparseable dates, unknown underlyings,
+invalid option types, non-positive strikes or prices, expiries before the timestamp, and
+duplicates. It reports unsorted input and warns about strikes off the configured grid or
+expiries outside the configured calendar.
+
+### Backtest timing and missing data
+
+* Decisions on bar *t* (entry signal, contract selection on the spot at *t*, stop and target
+  checks) execute at bar *t+1* prices. A test proves that rewriting future prices does not
+  change earlier trades.
+* Open positions settle at intrinsic value on the underlying close of the expiry date. A
+  missing settlement price is estimated from the prior close and flagged.
+* Missing quotes are never invented. Entries are skipped and logged, marks reuse the last
+  price and are counted as `stale_marks`, and exits are retried on the next bar.
+
+### Running it
+
+```bash
+streamlit run src/qtap/dashboard/app.py          # then open "Index options" in the sidebar
+```
+
+The page offers the underlying and data-source selectors, expiry and strike selection with
+moneyness, all seven strategies, a payoff diagram with breakevens, Greeks, theta decay, an IV
+chart (when data has it), and a backtest form with metrics, equity curve, drawdown and trade
+history.
+
+Sample backtest from Python (simulated NIFTY):
+
+```python
+from qtap.options import service
+from qtap.options.backtest import OptionsBacktestConfig
+
+chain = service.make_chain("NIFTY", "SIMULATED", start="2023-01-01")
+result = service.run_backtest(chain, OptionsBacktestConfig(strategy="iron_condor", min_days_to_expiry=3))
+print(result["stats"])          # includes data_source = "SIMULATED"
+```
+
+Historical data:
+
+```python
+from qtap.options.data import load_option_chain_csv
+
+df, report = load_option_chain_csv(open("my_nifty_chain.csv", "rb").read())
+chain = service.make_chain("NIFTY", "HISTORICAL", chain_df=df)
+```
+
+### Contract specification warning
+
+Lot sizes, expiry weekdays and weekly-expiry availability change by NSE circular. The values
+in `src/qtap/options/contract_specs.json` are the maintainer's best understanding and are
+marked `"verified": false`. The same applies to the charge rates in `costs.py`. **Verify both
+against current NSE circulars and your broker's tariff before relying on results.** With
+historical data, the expiries in the file take precedence over the configured calendar.
+
+### Options limitations
+
+* **Margin for short options is not modelled.** Strategies with short legs (spreads, iron
+  condor) report margin as unavailable, because NSE SPAN plus exposure margin is not
+  implemented. The backtester only checks that premium debits fit within cash.
+* Simulated prices have no skew and no event premia, and assume liquidity at every listed strike.
+* Daily bars: intraday stops, early-morning gaps and expiry-day pin risk are not captured.
+* The fill model is a percentage spread plus slippage ticks unless your data has bid/ask.
+* Physical delivery and early exercise do not apply (the contracts are European and
+  cash-settled). STT on in-the-money long options settled at expiry is charged.
 
 ## Research results from the quant engine
 
@@ -286,6 +414,7 @@ src/qtap/
 ├── portfolio/optimizers.py  # covariance estimators + 6 allocators
 ├── ml/                      # features, purged walk-forward model
 ├── reporting/               # matplotlib charts + markdown reports (v2 pipelines)
+├── options/                 # index options: pricing, contracts, strategies, data, costs, backtest
 ├── ai/                      # tools, agents, orchestrator, rag, grounding, trace, llm
 ├── api/main.py              # FastAPI backend
 ├── dashboard/               # Streamlit app + Plotly charts
@@ -294,7 +423,7 @@ src/qtap/
 ├── pipelines.py             # v2 end-to-end studies
 └── __main__.py              # CLI
 docs/knowledge/              # RAG corpus: metrics, methodology, statistical tests, limitations
-tests/                       # 105 tests: quant, statistics, services, AI layer, API, dashboard
+tests/                       # 163 tests: quant, statistics, services, AI layer, API, dashboard, options
 reports/                     # generated v2 research reports and figures
 ```
 
