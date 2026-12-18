@@ -13,7 +13,7 @@
       ]
     },
     "BANKNIFTY": {
-      "index_symbol": null,
+      "index_symbol": "^NSEBANK",
       "strike_step": 100,
       "rules": [
         {"effective_from": "2015-01-01", "lot_size": 25, "weekly_expiry": false, "expiry_weekday": "THU", "verified": false},

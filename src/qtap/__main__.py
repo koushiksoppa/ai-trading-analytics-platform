@@ -15,6 +15,9 @@ def main(argv=None):
     p.add_argument("--live", action="store_true", help="download fresh data instead of the snapshot")
 
     sub.add_parser("download", help="refresh the NSE data snapshot from Yahoo Finance")
+    sub.add_parser("strategy-docs", help="regenerate docs/STRATEGIES.md from the strategy library")
+    p = sub.add_parser("add-index", help="download, validate and add one index (e.g. ^NSEBANK) to the snapshot")
+    p.add_argument("symbol")
     sub.add_parser("factors", help="cross-sectional factor research")
     sub.add_parser("pairs", help="cointegration pairs trading")
     sub.add_parser("portfolio", help="portfolio construction / risk allocation")
@@ -38,6 +41,16 @@ def main(argv=None):
         from qtap.data.loader import download_universe
         close = download_universe()
         print(f"Downloaded {close.shape[1]} tickers, {len(close)} days")
+    elif args.command == "strategy-docs":
+        from qtap.config import PROJECT_ROOT
+        from qtap.strategy_library import to_markdown
+        out = PROJECT_ROOT / "docs" / "STRATEGIES.md"
+        out.write_text(to_markdown() + "\n", encoding="utf-8")
+        print(f"wrote {out}")
+    elif args.command == "add-index":
+        import json
+        from qtap.data.loader import add_index_to_snapshot
+        print(json.dumps(add_index_to_snapshot(args.symbol), indent=2))
     elif args.command == "walkforward":
         print(pipelines.run_walkforward(args.ticker))
     elif args.command == "research":

@@ -18,7 +18,7 @@ def open_options_page(**session):
     for k, v in session.items():
         at.session_state[k] = v
     at.run()
-    at.sidebar.radio[0].set_value("Index options").run()
+    at.sidebar.radio[0].set_value("Options Strategy Lab").run()
     assert not at.exception, [e.value for e in at.exception]
     return at
 
@@ -41,7 +41,7 @@ def nifty_only_csv(monkeypatch):
 
 def test_simulated_nifty_page_renders_with_label():
     at = open_options_page()
-    assert at.header[0].value == "Index options"
+    assert at.header[0].value == "Options Strategy Lab"
     body = texts(at)
     assert "SIMULATED DATA" in body and "not NSE quotes" in body
     assert any(m.label == "Delta" for m in at.metric)
@@ -56,12 +56,19 @@ def test_every_strategy_renders(strategy):
     assert not at.exception, [e.value for e in at.exception]
     assert not at.error, [e.value for e in at.error]
     labels = {m.label for m in at.metric}
-    assert {"Max profit", "Max loss", "Breakevens", "Theta / day", "Vega / 1% vol"} <= labels
+    # multi-expiry strategies label their limits "(model est.)": they are model-dependent estimates
+    assert any(l.startswith("Max profit") for l in labels) and any(l.startswith("Max loss") for l in labels)
+    assert {"Breakevens", "Theta / day", "Vega / 1% vol"} <= labels
 
 
 def test_banknifty_simulation_unavailable_is_explained(monkeypatch):
+    """Configuration without a BANKNIFTY index series: explained, never replaced by NIFTY."""
     from qtap import services
+    from qtap.options import service as opt_service
+    from qtap.options.contracts import ContractRegistry
+    from test_options import TEST_SPECS
     monkeypatch.setattr(services, "list_datasets", lambda: [])
+    monkeypatch.setattr(opt_service, "default_registry", lambda: ContractRegistry(specs=TEST_SPECS))
     at = open_options_page()
     at.radio(key="opt_underlying").set_value("BANKNIFTY").run()
     assert not at.exception

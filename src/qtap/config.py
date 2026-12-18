@@ -12,6 +12,10 @@ RISK_FREE_RATE = 0.065  # approx. Indian 1y T-bill yield, annualised
 
 BENCHMARK = "^NSEI"
 
+# Index series in the snapshot (Yahoo Finance daily OHLCV). ^NSEBANK added in v4 with validation,
+# see docs/DATA.md. Index volume from Yahoo is indicative only.
+INDICES = {"^NSEI": "NIFTY 50", "^NSEBANK": "NIFTY BANK"}
+
 # NIFTY 50 large caps used as the research universe
 UNIVERSE = [
     "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS",

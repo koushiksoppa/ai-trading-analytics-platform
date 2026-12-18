@@ -1,0 +1,22 @@
+{
+  "rows": 2947,
+  "start": "2015-01-01",
+  "end": "2026-12-15",
+  "close_outside_high_low": 0,
+  "moves_over_8pct": {
+    "2019-09-20": 0.0831,
+    "2020-03-12": 0.095,
+    "2020-03-16": 0.0821,
+    "2020-03-23": 0.1673,
+    "2020-03-25": 0.0803,
+    "2020-04-07": 0.1051,
+    "2020-05-04": 0.0832,
+    "2021-02-01": 0.0826
+  },
+  "missing_close": 0,
+  "dates_missing_vs_reference": 4,
+  "extra_dates_vs_reference": 0,
+  "symbol": "^NSEBANK",
+  "source": "Yahoo Finance (auto-adjusted)",
+  "added_rows_with_data": 2947
+}

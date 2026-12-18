@@ -220,7 +220,7 @@ def _strategy_lab():
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_file(str(APP), default_timeout=240)
     at.run()
-    at.sidebar.radio[0].set_value("Strategy lab").run()
+    at.sidebar.radio[0].set_value("Equity Strategy Lab").run()
     assert not at.exception, [e.value for e in at.exception]
     return at
 

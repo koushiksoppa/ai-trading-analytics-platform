@@ -17,7 +17,10 @@ from qtap.options import service as opt
 from qtap.options.backtest import OptionsBacktestConfig
 from qtap.options.costs import CostModel
 from qtap.options.data import HISTORICAL, SIMULATED, OptionDataError, load_option_chain_csv
-from qtap.options.strategies import DEFAULT_PARAMS, STRATEGY_LABELS
+from qtap.dashboard.components import library_picker, strategy_details
+from qtap.options.strategies import DEFAULT_PARAMS, NEEDS_WIDTH, STRATEGY_LABELS, requirements
+from qtap.options.templates import TEMPLATES
+from qtap.strategy_library import get as library_entry
 
 SOURCES = {SIMULATED: "Simulated (model prices)", HISTORICAL: "Historical CSV (your market data)"}
 VOL_SOURCES = {"user": "your input", "atm_implied_vol": "ATM implied vol",
@@ -132,7 +135,7 @@ def _simulated_source(underlying, info):
 
 # ====================================================================== page
 def render(dark: bool = False):
-    st.header("Index options")
+    st.header("Options Strategy Lab")
     st.caption("NIFTY and BANKNIFTY European index options: strategy analysis, option chain and backtesting. "
                "Research on historical or simulated data only, with no order execution.")
     meta = opt.underlyings()
@@ -179,29 +182,51 @@ def render(dark: bool = False):
 
 
 def _builder(chain, ts, expiry, dark):
-    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
-    strategy = c1.selectbox("Strategy", list(STRATEGY_LABELS), format_func=STRATEGY_LABELS.get, key="opt_strategy")
+    strategy = library_picker("options", "opt", default="long_call", pick_key="opt_strategy")
+    if strategy is None:
+        return
+    strategy_details(library_entry(strategy), expanded=False)
+    req = requirements(strategy)
+    c2, c3, c4 = st.columns(3)
     o, w = DEFAULT_PARAMS[strategy]
     offset = c2.number_input("Offset (strike steps)", 0, 40, o, key=f"opt_off_{strategy}",
                              help="Distance of the legs from the ATM strike.")
     width = c3.number_input("Width (strike steps)", 0, 40, w, key=f"opt_w_{strategy}",
-                            disabled=strategy not in ("bull_call_spread", "bear_put_spread", "iron_condor"))
+                            disabled=strategy not in NEEDS_WIDTH)
     lots = c4.number_input("Lots", 1, 100, 1, key="opt_lots")
+    back = None
+    if req["multi_expiry"]:
+        later = [e for e in chain.expiries(ts) if (pd.Timestamp(e) - pd.Timestamp(expiry)).days >= 5]
+        if not later:
+            st.error("No back-month expiry is listed on this date; pick an earlier front expiry or another date.")
+            return
+        back = st.selectbox("Back-month expiry", later, key="opt_back",
+                            format_func=lambda e: f"{e:%d %b %Y} ({(pd.Timestamp(e) - ts.normalize()).days}d)")
+    if req["underlying_leg"]:
+        st.info("This strategy holds the underlying. NIFTY/BANKNIFTY cannot be held directly, so that leg is "
+                "modelled at the index level as a proxy for an index future or ETF (basis, carry and tracking "
+                "error ignored). Payoff and Greeks are available; backtesting needs futures/ETF data.")
     override = st.toggle("Override volatility for Greeks and pre-expiry curves", key="opt_sig_override")
     sigma = st.slider("Volatility", 0.05, 1.0, 0.15, 0.01, key="opt_sigma") if override else None
     try:
-        a = opt.strategy_from_chain(chain, ts, expiry, strategy, offset, width, int(lots), sigma)
+        a = opt.strategy_from_chain(chain, ts, expiry, strategy, offset, width, int(lots), sigma, back_expiry=back)
     except (OptionDataError, ValueError) as exc:
         st.error(str(exc))
         return
     an = a["analysis"]
+    if an.get("model_dependent"):
+        st.warning(an["model_note"], icon="📐")
+    with st.expander(f"Risk warnings ({len(a['risk_warnings'])})"):
+        for wtext in a["risk_warnings"]:
+            st.markdown(f"- {wtext}")
     st.caption(f"Spot {a['spot']:,.2f} · ATM strike {a['atm_strike']:,.0f} · {a['days_to_expiry']} days to expiry · "
                f"volatility {pct(a['sigma'])} ({VOL_SOURCES.get(a['sigma_source'], a['sigma_source'])}) · "
                f"premiums from {'SIMULATED model prices' if a['data_source'] == SIMULATED else 'HISTORICAL data'}")
     k = st.columns(4)
     k[0].metric(f"Net premium ({an['net_premium_type']})", rupees(abs(an["net_premium_rupees"])))
-    k[1].metric("Max profit", "Unlimited" if an["max_profit_unlimited"] else rupees(an["max_profit_rupees"]))
-    k[2].metric("Max loss", "Unlimited" if an["max_loss_unlimited"] else rupees(an["max_loss_rupees"]))
+    est = " (model est.)" if an.get("model_dependent") else ""
+    k[1].metric("Max profit" + est, "Unlimited" if an["max_profit_unlimited"] else rupees(an["max_profit_rupees"]))
+    k[2].metric("Max loss" + est, "Unlimited" if an["max_loss_unlimited"] else rupees(an["max_loss_rupees"]))
     k[3].metric("Breakevens", ", ".join(f"{b:,.0f}" for b in an["breakevens"]) or "none")
     margin = an["margin"]
     (st.caption if margin["status"] == "premium_only" else st.warning)(f"Margin: {margin['note']}")
@@ -220,7 +245,7 @@ def _builder(chain, ts, expiry, dark):
     legs = pd.DataFrame(a["leg_greeks"]).rename(columns={"theta_per_day": "theta/day", "vega_1pct": "vega/1%",
                                                          "rho_1pct": "rho/1%"})
     st.dataframe(legs.style.format({c: "{:.4f}" for c in ("delta", "gamma", "theta/day", "vega/1%", "rho/1%")}
-                                   | {"premium": "{:.2f}", "strike": "{:,.0f}"}),
+                                   | {"premium": "{:.2f}", "strike": "{:,.2f}"}),
                  hide_index=True, use_container_width=True)
     st.caption("Leg Greeks are per unit of the underlying (points) times lots. Net Greeks above are multiplied by "
                f"the lot size ({a['lot_size']}). {a['note']}")
@@ -271,25 +296,70 @@ def _chain_view(chain, ts, expiry, dark):
                f"spot {spot:,.2f}. Missing cells mean no quote in the data.")
 
 
+def _is_intraday(chain) -> bool:
+    ts = chain.timestamps()
+    return len(ts) > 1 and bool((ts != ts.normalize()).any())
+
+
 def _backtest(chain, dark):
+    backtestable = [k for k in STRATEGY_LABELS if not requirements(k)["underlying_leg"]]
+    names = {"custom": "Custom configuration"} | {k: f"{t.group} · {t.name}" for k, t in TEMPLATES.items()}
+    tpl = st.selectbox("Research template (configurable starting point, not a recommendation)", list(names),
+                       format_func=names.get, key="bt_template")
+    base = {} if tpl == "custom" else dict(TEMPLATES[tpl].config)
+    if tpl != "custom":
+        st.caption(TEMPLATES[tpl].description)
+        if TEMPLATES[tpl].requires_intraday and not _is_intraday(chain):
+            st.warning("This template needs timestamped **intraday** option-chain data (entry/exit times). The "
+                       "current chain is daily, so the backtest will be refused rather than approximated.")
+    sfx = f"_{tpl}"
     with st.form("opt_bt_form"):
         c1, c2, c3 = st.columns(3)
-        strategy = c1.selectbox("Strategy", list(STRATEGY_LABELS), format_func=STRATEGY_LABELS.get, key="bt_strat")
+        default_strat = base.get("strategy", "long_straddle")
+        strategy = c1.selectbox("Strategy", backtestable, index=backtestable.index(default_strat),
+                                format_func=STRATEGY_LABELS.get, key="bt_strat" + ("" if tpl == "custom" else sfx))
         o, w = DEFAULT_PARAMS[strategy]
-        offset = c2.number_input("Offset (steps)", 0, 40, o, key="bt_off")
-        width = c3.number_input("Width (steps, spreads)", 0, 40, max(w, 1), key="bt_w")
+        offset = c2.number_input("Offset (steps)", 0, 40, int(base.get("offset", o)), key="bt_off" + sfx)
+        width = c3.number_input("Width (steps, spreads)", 0, 40, int(base.get("width", max(w, 1))), key="bt_w" + sfx)
         c1, c2, c3 = st.columns(3)
-        expiry_kind = c1.selectbox("Expiry", ["nearest", "monthly"], key="bt_kind")
-        min_dte = c2.number_input("Min days to expiry at entry", 0, 60, 2, key="bt_mindte")
-        weekday = c3.selectbox("Entry day", list(WEEKDAYS), key="bt_wd")
+        kinds = ["nearest", "monthly", "target_dte"]
+        expiry_kind = c1.selectbox("Expiry", kinds, index=kinds.index(base.get("expiry_kind", "nearest")),
+                                   key="bt_kind" + sfx)
+        target_dte = c2.number_input("Target DTE (target_dte)", 1, 120, int(base.get("target_dte", 45)),
+                                     key="bt_tdte" + sfx)
+        min_dte = c3.number_input("Min days to expiry at entry", 0, 90, int(base.get("min_days_to_expiry", 2)),
+                                  key="bt_mindte" + sfx)
         c1, c2, c3 = st.columns(3)
-        exit_dte = c1.number_input("Exit N days before expiry (0 = settle)", 0, 30, 0, key="bt_exit")
-        stop = c2.number_input("Stop loss, % of entry premium (0 = off)", 0, 500, 0, key="bt_stop")
-        target = c3.number_input("Profit target, % of entry premium (0 = off)", 0, 500, 0, key="bt_target")
+        weekday = c1.selectbox("Entry day", list(WEEKDAYS), key="bt_wd" + sfx)
+        exit_dte = c2.number_input("Exit N days before expiry (0 = settle)", 0, 60,
+                                   int(base.get("exit_days_before_expiry", 0)), key="bt_exit" + sfx)
+        stop = c3.number_input("Stop loss, % of entry premium (0 = off)", 0, 500,
+                               int(base.get("stop_loss_pct") or 0), key="bt_stop" + sfx)
+        c1, c2, c3 = st.columns(3)
+        target = c1.number_input("Profit target, % of entry premium (0 = off)", 0, 500,
+                                 int(base.get("profit_target_pct") or 0), key="bt_target" + sfx)
+        min_prem = c2.number_input("Min |net premium| (points, 0 = off)", 0.0, 5000.0,
+                                   float(base.get("min_premium_points") or 0.0), key="bt_prem" + sfx)
+        expiry_day = c3.checkbox("Enter on expiry day only (0DTE)", bool(base.get("expiry_day_only", False)),
+                                 key="bt_0dte" + sfx)
+        c1, c2, c3, c4 = st.columns(4)
+        iv_min = c1.number_input("ATM IV min (%; 0 = off)", 0.0, 200.0, float(base.get("iv_min") or 0) * 100,
+                                 key="bt_ivmin" + sfx)
+        iv_max = c2.number_input("ATM IV max (%; 0 = off)", 0.0, 200.0, float(base.get("iv_max") or 0) * 100,
+                                 key="bt_ivmax" + sfx)
+        rank_min = c3.number_input("IV rank min (0 = off)", 0.0, 100.0, float(base.get("iv_rank_min") or 0),
+                                   key="bt_rmin" + sfx)
+        rank_max = c4.number_input("IV rank max (100 = off)", 0.0, 100.0, float(base.get("iv_rank_max") or 100),
+                                   key="bt_rmax" + sfx)
+        c1, c2 = st.columns(2)
+        entry_time = c1.text_input("Entry time HH:MM (intraday data only)", base.get("entry_time") or "",
+                                   key="bt_et" + sfx)
+        exit_time = c2.text_input("Exit time HH:MM (intraday data only)", base.get("exit_time") or "",
+                                  key="bt_xt" + sfx)
         c1, c2, c3 = st.columns(3)
         sizing = c1.selectbox("Sizing", ["fixed", "risk_pct"], key="bt_sizing",
                               format_func={"fixed": "Fixed lots", "risk_pct": "% of equity at max loss"}.get)
-        lots = c2.number_input("Lots (fixed sizing)", 1, 100, 1, key="bt_lots")
+        lots = c2.number_input("Lots (fixed sizing)", 1, 100, int(base.get("lots", 1)), key="bt_lots" + sfx)
         risk = c3.number_input("Risk per trade % (risk sizing)", 0.1, 20.0, 2.0, 0.1, key="bt_risk")
         capital = st.number_input("Initial capital (₹)", 50_000, 100_000_000, 1_000_000, 50_000, key="bt_cap")
         with st.expander("Costs and fills (illustrative defaults, verify current rates)"):
@@ -301,12 +371,23 @@ def _backtest(chain, dark):
         run = st.form_submit_button("Run backtest", type="primary")
 
     if run:
-        cfg = OptionsBacktestConfig(
-            strategy=strategy, offset=int(offset), width=int(width), expiry_kind=expiry_kind,
-            min_days_to_expiry=int(min_dte), exit_days_before_expiry=int(exit_dte),
-            stop_loss_pct=float(stop) or None, profit_target_pct=float(target) or None, sizing=sizing,
-            lots=int(lots), risk_pct=float(risk), initial_capital=float(capital), entry_weekday=WEEKDAYS[weekday],
-            costs=CostModel(brokerage_per_order=brokerage, spread_pct=spread, slippage_ticks=int(slip)))
+        try:
+            cfg = OptionsBacktestConfig(
+                strategy=strategy, offset=int(offset), width=int(width), expiry_kind=expiry_kind,
+                target_dte=int(target_dte), min_days_to_expiry=int(min_dte), exit_days_before_expiry=int(exit_dte),
+                back_min_gap_days=int(base.get("back_min_gap_days", 5)),
+                stop_loss_pct=float(stop) or None, profit_target_pct=float(target) or None, sizing=sizing,
+                lots=int(lots), risk_pct=float(risk), initial_capital=float(capital),
+                entry_weekday=WEEKDAYS[weekday], min_premium_points=float(min_prem) or None,
+                iv_min=iv_min / 100 or None, iv_max=iv_max / 100 or None, iv_rank_min=rank_min or None,
+                iv_rank_max=None if rank_max >= 100 else rank_max, iv_lookback=int(base.get("iv_lookback", 252)),
+                entry_time=entry_time.strip() or None, exit_time=exit_time.strip() or None,
+                expiry_day_only=bool(expiry_day),
+                costs=CostModel(brokerage_per_order=brokerage, spread_pct=spread, slippage_ticks=int(slip)))
+        except ValueError as exc:
+            st.error(f"Invalid configuration: {exc}")
+            run = False
+    if run:
         try:
             with st.spinner("Backtesting..."):
                 st.session_state["opt_bt"] = opt.run_backtest(chain, cfg)

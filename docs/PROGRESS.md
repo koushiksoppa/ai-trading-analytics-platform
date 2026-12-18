@@ -101,3 +101,34 @@ after the options PR).
 
 Note: committed v2 reports under `reports/` still read "MA crossover". They are generated
 artifacts and will say "SMA crossover" the next time `python -m qtap walkforward` is run.
+
+---
+
+# Build progress - v4 release candidate (`release/qtap-v4`)
+
+Branch created from `origin/main` at `74208ae` (after PR #4). One continuous build; nothing
+merged or deployed.
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Validated `^NSEBANK` daily data; `add-index` CLI; BANKNIFTY simulation | Done |
+| 2 | Next-bar-open execution (signal-close default unchanged), deferred fills | Done |
+| 3 | Equity rule engine: indicators, conditions, state machine, 9 strategy families + pairs, runner, standard results | Done |
+| 4 | Options: 33 strategies, FUTURE/ratio/multi-expiry legs, backtester filters and intraday sessions, research templates | Done |
+| 5 | Strategy library with derived statuses; generated `docs/STRATEGIES.md` | Done |
+| 6 | Comparison engine, research validation, portfolio analytics | Done |
+| 7 | Dashboard restructure (8 primary sections), API endpoints, agent tools | Done |
+| 8 | Documentation, release notes, version 4.0.0 | Done |
+
+## Verified
+* The full offline test suite and `pip check` (results in the release report and RELEASE_NOTES).
+* Dashboard pages rendered in a browser at desktop and 375px widths with no exceptions and no
+  horizontal overflow.
+
+## Not verified / requires external data
+* Options strategies on genuine NSE option-chain history (none bundled).
+* Intraday templates (0DTE, 9:20 AM) and VWAP on real intraday data (tested with synthetic
+  fixtures only).
+* Backtests of covered call / protective put / collar / wheel (needs futures or ETF data).
+* Contract specifications and charge rates (unverified defaults).
+* The AI assistant with a real LLM key.

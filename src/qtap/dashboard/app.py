@@ -17,7 +17,7 @@ from qtap.ai.agents import AGENTS
 from qtap.ai.llm import LLMError
 from qtap.ai.tools import run_tool
 from qtap.config import BENCHMARK
-from qtap.dashboard import charts, ma_lab, options_page
+from qtap.dashboard import charts, equity_lab, ma_lab, options_page, research_pages
 from qtap.settings import get_settings
 
 st.set_page_config(page_title="AI Trading Analytics Platform", page_icon="📈", layout="wide")
@@ -140,9 +140,10 @@ def cached_comparison(inst, commission, slippage):
 
 
 def page_strategies():
-    st.header("Strategy lab")
-    st.caption("Signals at the close of day t are executed from t+1. Costs are charged on turnover. "
-               "Historical simulation only.")
+    st.header("Equity Strategy Lab")
+    st.caption("Pick a strategy from the library, configure it, see its signals on the chart and backtest it. "
+               "Signals are decided at each close; fills follow the chosen execution model. Costs are charged on "
+               "turnover. Historical data only; no order execution.")
     c1, c2, c3 = st.columns([2, 1, 1])
     with c1:
         inst = instrument_picker(key="strat_inst")
@@ -151,8 +152,15 @@ def page_strategies():
     with c3:
         slippage = st.number_input("Slippage (bps)", 0.0, 100.0, 5.0, 0.5)
 
-    tab_ma, tab_cmp, tab_one, tab_oos = st.tabs(["Moving averages", "Compare strategies", "Single backtest",
-                                                 "Out-of-sample validation"])
+    tab_lab, tab_ma, tab_ix, tab_cmp, tab_one, tab_oos = st.tabs(
+        ["Strategy Lab", "Moving averages", "NIFTY vs BANKNIFTY", "Compare strategies", "Single backtest",
+         "Out-of-sample validation"])
+
+    with tab_lab:
+        equity_lab.render(inst, commission, slippage, DARK)
+
+    with tab_ix:
+        equity_lab.index_comparison(DARK)
 
     with tab_ma:
         ma_lab.render(inst, commission, slippage, DARK)
@@ -488,19 +496,25 @@ def page_data():
 
 
 PAGES = {
-    "Market overview": page_market,
-    "Strategy lab": page_strategies,
-    "Risk analytics": page_risk,
-    "Statistical research": page_statistics,
-    "AI research workflow": page_workflow,
-    "Research assistant": page_assistant,
-    "Datasets & knowledge": page_data,
-    "Index options": lambda: options_page.render(DARK),
+    "Market Overview": page_market,
+    "Equity Strategy Lab": page_strategies,
+    "Options Strategy Lab": lambda: options_page.render(DARK),
+    "Strategy Comparison": lambda: research_pages.render_compare(DARK),
+    "Backtesting & Research": lambda: research_pages.render_research(DARK),
+    "Risk Analytics": page_risk,
+    "Portfolio Analytics": lambda: research_pages.render_portfolio(DARK),
+    "AI Research Assistant": page_assistant,
+    # further tools
+    "Statistical Research": page_statistics,
+    "AI Research Workflow": page_workflow,
+    "Datasets & Knowledge": page_data,
 }
+PRIMARY = 8
 
 with st.sidebar:
     st.title("AI Trading Analytics")
-    page = st.radio("Navigate", list(PAGES), label_visibility="collapsed")
+    page = st.radio("Navigate", list(PAGES), label_visibility="collapsed",
+                    captions=[""] * (PRIMARY - 1) + ["More tools below"] + [""] * (len(PAGES) - PRIMARY))
     st.divider()
     s = get_settings()
     st.caption(f"LLM: {'✅ ' + s.openai_model if s.llm_configured else '⚪ not configured'}")

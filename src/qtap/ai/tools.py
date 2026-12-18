@@ -32,6 +32,7 @@ from qtap.ai.trace import ExecutionTrace, Timer, TraceStep, compact
 from qtap.backtest.strategies import STRATEGIES
 from qtap.config import BENCHMARK
 from qtap.data.upload import DatasetValidationError
+from qtap.signals.strategies import EQUITY_STRATEGIES
 
 INSTRUMENT_RE = re.compile(r"^(\^?[A-Z0-9&.\-]{1,20}|dataset:[0-9a-f]{32})$")
 StrategyName = Literal[tuple(STRATEGIES)]  # type: ignore[valid-type]
@@ -170,6 +171,29 @@ class PairScanArgs(Window):
     same_sector_only: bool = True
 
 
+class DescribeArgs(Args):
+    key: str | None = Field(None, max_length=40, description="Library key, e.g. 'iron_condor' or 'bollinger_reversion'")
+    query: str | None = Field(None, max_length=100, description="Search words when the key is unknown")
+
+    @model_validator(mode="after")
+    def _one(self):
+        if not (self.key or self.query):
+            raise ValueError("give a strategy key or a search query")
+        return self
+
+
+EquityKey = Literal[tuple(EQUITY_STRATEGIES)]  # type: ignore[valid-type]
+
+
+class RuleBacktestArgs(Window):
+    instrument: Instrument
+    strategy: EquityKey
+    params: dict[str, Any] = Field(default_factory=dict, max_length=15,
+                                   description="Overrides of the strategy schema defaults (see describe_strategy)")
+    timeframe: Literal["daily", "weekly", "monthly"] = "daily"
+    execution: Literal["signal_close", "next_open"] = "signal_close"
+
+
 class SaveReportArgs(Args):
     title: str = Field(min_length=3, max_length=120)
     content_markdown: str = Field(min_length=20, max_length=60_000)
@@ -185,6 +209,25 @@ def _search_knowledge(a: SearchArgs) -> dict:
     hits = get_knowledge_base().search(a.query, a.k)
     return {"query": a.query, "results": hits,
             "note": "Reference material for definitions and past studies. Compute current metrics with tools."}
+
+
+def _describe_strategy(a: DescribeArgs) -> dict:
+    from qtap.strategy_library import get, search
+    if a.key:
+        try:
+            return get(a.key).as_dict()
+        except KeyError as exc:
+            raise ToolError(f"no strategy '{a.key}' in the library") from exc
+    hits = search(a.query or "")[:8]
+    return {"query": a.query, "matches": [{"key": h.key, "name": h.name, "lab": h.lab, "category": h.category,
+                                           "status": h.status} for h in hits]}
+
+
+def _rule_backtest(a: RuleBacktestArgs) -> dict:
+    out = services.run_equity_strategy(a.instrument, a.strategy, a.params, a.timeframe, a.start, a.end,
+                                       execution=a.execution, include_series=False)
+    out["trades"] = out["trades"][-15:]
+    return out
 
 
 def _save_report(a: SaveReportArgs) -> dict:
@@ -267,6 +310,12 @@ _TOOL_LIST = [
          "slow, prone to false discoveries). REQUIRES HUMAN APPROVAL.",
          PairScanArgs, lambda a: services.scan_cointegrated_pairs(same_sector_only=a.same_sector_only, **_w(a)),
          ("quant",), consequential=True),
+    Tool("describe_strategy", "Strategy library entry: what a strategy does, outlook, construction, entry/exit, "
+         "risks, max profit/loss, breakevens, Greeks, data needs and implementation status. Use for explanations.",
+         DescribeArgs, _describe_strategy, ALL),
+    Tool("backtest_rule_strategy", "Backtest an equity/technical rule strategy (moving-average rules, Bollinger, "
+         "z-score, RSI, MACD, momentum, breakouts, volatility) with costs and the chosen execution model.",
+         RuleBacktestArgs, _rule_backtest, ("backtest",)),
     Tool("save_research_report", "Save a markdown research report to the server. REQUIRES HUMAN APPROVAL.",
          SaveReportArgs, _save_report, ("reporting",), consequential=True),
 ]
