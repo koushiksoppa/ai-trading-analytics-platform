@@ -164,7 +164,8 @@ def _xy(x, y, name):
 
 def payoff_chart(payoff: dict, breakevens, spot: float, dark=False):
     """P&L in rupees vs underlying at expiry (and before expiry where given)."""
-    labels = {"expiry": "At expiry", "today": "Today (model)", "halfway": "Halfway to expiry (model)"}
+    labels = {"expiry": "At " + payoff.get("expiry_label", "expiry"), "today": "Today (model)",
+              "halfway": "Halfway to expiry (model)"}
     fig = go.Figure()
     for slot, (key, values) in enumerate(payoff["curves"].items()):
         xs, ys = _xy(payoff["spot"], values, key)
@@ -230,3 +231,92 @@ def ma_signal_chart(price: dict, moving_averages: dict, signals: list, title: st
                             line=dict(width=1.5, color=DIVERGING_MID[int(dark)])),
                 hovertemplate=f"{action} signal %{{x}} (executed next bar)<extra></extra>"))
     return _layout(fig, title, "Price", 440)
+
+
+# ------------------------------------------------------------------ v4 strategy lab
+def strategy_chart(chart: dict, title: str, dark=False, show: list | None = None):
+    """Candlestick + overlays + BUY/SELL markers, with one sub-panel per indicator (one y-axis each)."""
+    from plotly.subplots import make_subplots
+
+    panels = list(chart.get("subpanels", {}))
+    rows = 1 + len(panels)
+    heights = [0.62] + [0.38 / max(1, len(panels))] * len(panels) if panels else [1.0]
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=heights,
+                        subplot_titles=[title] + panels)
+    o = chart["ohlc"]
+    fig.add_trace(go.Candlestick(x=o["dates"], open=o.get("open"), high=o.get("high"), low=o.get("low"),
+                                 close=o["close"], name="Price", increasing_line_color=colour(2, dark),
+                                 decreasing_line_color=colour(7, dark), showlegend=True), row=1, col=1)
+    for slot, (name, pts) in enumerate(chart.get("overlays", {}).items()):
+        if show is not None and name not in show:
+            continue
+        fig.add_trace(go.Scatter(x=pts["dates"], y=pts["values"], name=name, mode="lines",
+                                 line=dict(width=1.6, color=colour(slot % 6, dark)),
+                                 hovertemplate=f"{name}: %{{y:,.2f}}<extra></extra>"), row=1, col=1)
+    for action, symbol, slot in (("BUY", "triangle-up", 2), ("SELL", "triangle-down", 7)):
+        pts = [m for m in chart.get("markers", []) if m["action"] == action]
+        if pts:
+            fig.add_trace(go.Scatter(
+                x=[m["date"] for m in pts], y=[m["price"] for m in pts], mode="markers", name=action,
+                marker=dict(symbol=symbol, size=10, color=colour(slot, dark),
+                            line=dict(width=1, color=DIVERGING_MID[int(dark)])),
+                customdata=[[m["side"], m["reason"]] for m in pts],
+                hovertemplate=f"{action} %{{x}}<br>%{{customdata[0]}} · %{{customdata[1]}}<br>decided at close; "
+                              "filled per execution model<extra></extra>"), row=1, col=1)
+    for r, name in enumerate(panels, start=2):
+        p = chart["subpanels"][name]
+        if p.get("bars"):
+            fig.add_trace(go.Bar(x=p["bars"]["dates"], y=p["bars"]["values"], name=f"{name} histogram",
+                                 marker_color=NEUTRAL[int(dark)], opacity=0.5, showlegend=False), row=r, col=1)
+        for slot, (sname, pts) in enumerate(p["series"].items()):
+            fig.add_trace(go.Scatter(x=pts["dates"], y=pts["values"], name=sname, mode="lines",
+                                     line=dict(width=1.5, color=colour(slot, dark)), showlegend=False),
+                          row=r, col=1)
+        for lvl in p.get("levels", []):
+            fig.add_hline(y=lvl, line=dict(width=1, dash="dot", color=NEUTRAL[int(dark)]), row=r, col=1)
+        if p.get("range"):
+            fig.update_yaxes(range=p["range"], row=r, col=1)
+        if p.get("percent"):
+            fig.update_yaxes(tickformat=".0%", row=r, col=1)
+    fig.update_layout(height=430 + 170 * len(panels), margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
+                      legend=dict(orientation="h", y=1.02, yanchor="bottom", x=0, traceorder="normal"),
+                      xaxis_rangeslider_visible=False)
+    fig.update_xaxes(showgrid=False)
+    return fig
+
+
+def monthly_heatmap(monthly: dict, title="Monthly returns", dark=False):
+    blue, red, mid = colour(0, dark), colour(7, dark), DIVERGING_MID[int(dark)]
+    vals = np.array(monthly["values"], dtype=float)
+    lim = float(np.nanmax(np.abs(vals))) if vals.size and np.isfinite(vals).any() else 0.1
+    text = [[("" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.1%}") for v in row]
+            for row in monthly["values"]]
+    fig = go.Figure(go.Heatmap(z=vals, x=monthly["columns"], y=[str(y) for y in monthly["years"]], zmin=-lim, zmax=lim,
+                               colorscale=[[0, red], [0.5, mid], [1, blue]], text=text, texttemplate="%{text}",
+                               xgap=2, ygap=2, hovertemplate="%{y} %{x}: %{z:.2%}<extra></extra>"))
+    fig.update_layout(title=dict(text=title, x=0, font=dict(size=14)), height=max(260, 28 * len(monthly["years"]) + 90),
+                      margin=dict(l=10, r=10, t=40, b=10))
+    return fig
+
+
+def trade_histogram(dist: dict, name: str, dark=False, slot=0):
+    edges, counts = dist.get("edges") or [], dist.get("counts") or []
+    fig = go.Figure()
+    if counts:
+        mids = [(a + b) / 2 for a, b in zip(edges[:-1], edges[1:])]
+        fig.add_trace(go.Bar(x=mids, y=counts, name=name, marker=dict(color=colour(slot, dark), line=dict(width=0)),
+                             width=[(b - a) * 0.9 for a, b in zip(edges[:-1], edges[1:])],
+                             hovertemplate="%{x:.2%}: %{y} trades<extra></extra>"))
+        fig.add_vline(x=0, line=dict(width=1, color=NEUTRAL[int(dark)]))
+    fig.update_xaxes(tickformat=".0%", title="Trade return (on capital)")
+    fig = _layout(fig, f"{name}: trade returns ({dist.get('n', 0)} trades)", "Trades", 260)
+    fig.update_layout(hovermode="closest", showlegend=False)
+    return fig
+
+
+def drawdowns(series: dict, title="Drawdown", dark=False):
+    fig = go.Figure()
+    for slot, (name, pts) in enumerate(series.items()):
+        fig.add_trace(go.Scatter(x=pts["dates"], y=pts["values"], name=name, mode="lines",
+                                 line=dict(width=1.6, color=colour(slot, dark)), hovertemplate="%{y:.1%}"))
+    return _layout(fig, title, None, 280, percent=True)
