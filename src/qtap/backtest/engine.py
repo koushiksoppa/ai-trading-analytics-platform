@@ -38,10 +38,10 @@ class BacktestResult:
     def equity(self):
         return equity_curve(self.returns)
 
-    def summary(self, benchmark_returns=None):
-        stats = performance_summary(self.returns, benchmark_returns, name=self.name)
-        stats["Ann. Turnover"] = self.turnover.mean() * 252
-        stats["Ann. Cost Drag"] = self.costs.mean() * 252
+    def summary(self, benchmark_returns=None, periods=252):
+        stats = performance_summary(self.returns, benchmark_returns, name=self.name, periods=periods)
+        stats["Ann. Turnover"] = self.turnover.mean() * periods
+        stats["Ann. Cost Drag"] = self.costs.mean() * periods
         return stats
 
 

@@ -100,23 +100,37 @@ def information_ratio(returns, benchmark_returns, periods=TRADING_DAYS):
     return np.nan if not std > 1e-12 else np.sqrt(periods) * active.mean() / std
 
 
-def performance_summary(returns, benchmark_returns=None, name=None) -> pd.Series:
-    """Standard tear-sheet statistics for one return stream."""
+BAR_LABELS = {TRADING_DAYS: "1d", 52: "1w", 12: "1m"}
+
+
+def bar_label(periods) -> str:
+    """Holding-period label for one bar at ``periods`` bars per year."""
+    return BAR_LABELS.get(periods, "1 bar")
+
+
+def performance_summary(returns, benchmark_returns=None, name=None, periods=TRADING_DAYS) -> pd.Series:
+    """Standard tear-sheet statistics for one return stream.
+
+    ``periods`` is the number of bars per year (252 daily, 52 weekly, 12 monthly).
+    VaR/CVaR are one-bar measures and are labelled with the bar: "(1d)" for daily
+    (the historical keys), "(1w)" weekly, "(1m)" monthly, "(1 bar)" otherwise.
+    """
     r = returns.dropna()
+    horizon = bar_label(periods)
     out = {
-        "CAGR": annualized_return(r),
-        "Volatility": annualized_volatility(r),
-        "Sharpe": sharpe_ratio(r),
-        "Sortino": sortino_ratio(r),
+        "CAGR": annualized_return(r, periods),
+        "Volatility": annualized_volatility(r, periods),
+        "Sharpe": sharpe_ratio(r, periods=periods),
+        "Sortino": sortino_ratio(r, periods=periods),
         "Max Drawdown": max_drawdown(r),
-        "Calmar": calmar_ratio(r),
-        "VaR 95% (1d)": value_at_risk(r, 0.95),
-        "CVaR 95% (1d)": conditional_var(r, 0.95),
+        "Calmar": calmar_ratio(r, periods),
+        f"VaR 95% ({horizon})": value_at_risk(r, 0.95),
+        f"CVaR 95% ({horizon})": conditional_var(r, 0.95),
         "Skew": stats.skew(r),
         "Excess Kurtosis": stats.kurtosis(r),
         "Hit Rate": (r > 0).mean(),
     }
     if benchmark_returns is not None:
         out["Beta"] = beta(r, benchmark_returns)
-        out["Info Ratio"] = information_ratio(r, benchmark_returns)
+        out["Info Ratio"] = information_ratio(r, benchmark_returns, periods)
     return pd.Series(out, name=name)

@@ -28,7 +28,7 @@ the agentic AI layer, the API and the dashboard. Architecture and decisions:
 | Market research | OHLCV processing, SMA/EMA, Wilder RSI, MACD, Bollinger Bands, ATR, log returns, rolling volatility, volatility regime, look-ahead-free unusual move detection |
 | Risk analytics | CAGR, volatility, Sharpe, Sortino, Calmar, max drawdown, VaR (historical / Gaussian / Cornish-Fisher, 95% and 99%), CVaR, beta, information ratio, portfolio risk contributions and diversification ratio |
 | Statistical research | ADF and KPSS with a reconciled verdict, OLS market model with Newey-West errors, Engle-Granger cointegration with half-life, one-sample and paired t-tests, Jarque-Bera and tail analysis, correlation/covariance |
-| Backtesting | MA crossover, time-series momentum, RSI and Bollinger mean reversion; 1-bar execution lag; commission and slippage; full / fixed-fraction / volatility-target position sizing; trade log; comparison against buy & hold; train/test and walk-forward validation |
+| Backtesting | SMA crossover, configurable SMA/EMA crossover and single-MA rules, time-series momentum, RSI and Bollinger mean reversion; 1-bar execution lag; commission and slippage; full / fixed-fraction / volatility-target position sizing; trade log; comparison against buy & hold; train/test and walk-forward validation |
 | Portfolio and factor research | 6 allocators (incl. risk parity and HRP), shrunk covariance, 8 alpha factors with IC analysis, pairs trading, purged walk-forward ML |
 | Agentic AI | Five agent capabilities (market, quant, backtest, risk, reporting) under one orchestrator; allowlisted tools with strict input and output validation; human approval for consequential actions; execution traces; FAISS RAG over research documents; grounding check |
 | Index options | NIFTY / BANKNIFTY: Black-Scholes pricing, Greeks, implied volatility, date-aware contract specs, 7 strategies with exact payoff analysis, option-chain CSV validation, multi-leg backtester with costs and expiry settlement (historical or clearly labelled simulated data) |
@@ -106,7 +106,7 @@ streamlit run src/qtap/dashboard/app.py   # dashboard  -> http://localhost:8501
 uvicorn qtap.api.main:app --port 8000     # REST API   -> http://localhost:8000/docs
 python -m qtap research RELIANCE.NS       # agentic research report (no key needed)
 python -m qtap ask "Is TCS cointegrated with INFY since 2021?"   # needs OPENAI_API_KEY
-pytest                                    # 163 tests, fully offline
+pytest                                    # 187 tests, fully offline
 ```
 
 The v2 research pipelines are unchanged:
@@ -154,12 +154,12 @@ these deterministic risk flags:
   deviations vs 0.27% under a normal distribution. At 99%, Gaussian VaR (3.88%) understates
   historical VaR (3.95%).
 * **MEDIUM, strategy:** no tested strategy beat buy & hold on Sharpe ratio (0.51) after costs.
-* **MEDIUM, overfitting:** the MA crossover chosen in-sample (training Sharpe 0.38) had an
+* **MEDIUM, overfitting:** the SMA crossover chosen in-sample (training Sharpe 0.38) had an
   out-of-sample Sharpe of -0.19.
 
 | Strategy (net of 8 bps/turnover) | CAGR | Sharpe | Max drawdown |
 |---|---|---|---|
-| MA crossover 50/200 | 9.5% | 0.23 | -45.5% |
+| SMA crossover 50/200 | 9.5% | 0.23 | -45.5% |
 | Time-series momentum | 4.2% | -0.11 | -27.2% |
 | RSI mean reversion | 4.8% | -0.07 | -34.2% |
 | Bollinger mean reversion | 3.9% | -0.11 | -34.2% |
@@ -167,6 +167,48 @@ these deterministic risk flags:
 
 This is the intended behaviour. The platform reports negative findings as plainly as positive
 ones, and the AI layer cannot describe a strategy as profitable unless the evidence shows it.
+
+## Moving-average strategies (Strategy Lab)
+
+The original moving-average strategy uses **simple** moving averages for both lines and is
+labelled **SMA crossover (state-based)**: it is long whenever the fast SMA is above the slow
+SMA. Its calculation and signals are unchanged.
+
+The **Moving averages** tab in the Strategy Lab adds fully configurable strategies:
+
+* **MA crossover (SMA/EMA, on crosses).** Fast and slow averages each have their own type (SMA
+  or EMA) and any positive integer period, for example SMA 14/SMA 26, SMA 13/SMA 26,
+  EMA 9/EMA 21, EMA 12/EMA 26, SMA 14/EMA 26 or EMA 13/SMA 26. The fast period must be smaller
+  than the slow period, and invalid inputs get an explanatory message.
+  * **BUY** when the fast MA crosses above the slow MA, and **SELL** when it crosses below. A
+    cross is detected by comparing the current bar with the previous bar only, and the position
+    is flat until the first cross.
+  * Long-only (SELL exits to cash) or long/short (SELL reverses to short).
+* **Single moving average.** SMA or EMA with any period. Long while the price closes above
+  the average; out (or short) at or below it.
+* **Inputs:** instrument, timeframe (daily, weekly Friday close, monthly month-end close),
+  date range, and the price source the averages track (close, open, high, low, HL/2, typical
+  HLC/3, OHLC/4). Trades are always valued at the close.
+* **Execution:** signals decided at the close of bar *t* execute on bar *t+1*, with the same
+  commission and slippage settings as the rest of the Strategy Lab.
+* **Results:** total return, CAGR, Sharpe, max drawdown, win rate, number of trades, equity
+  against buy & hold, drawdown, and the price chart with both averages and BUY/SELL markers.
+* **Comparison:** an editable table of configurations is run on the same instrument, period,
+  costs and initial capital. Evaluation starts on the first bar where every average exists, and
+  the page shows a metrics table and equity curves. Picking the best of several configurations
+  on the same history is in-sample and overstates future results.
+
+```python
+from qtap import services
+
+services.run_ma_backtest("RELIANCE.NS", {"kind": "crossover", "fast_type": "ema", "fast_period": 13,
+                                         "slow_type": "sma", "slow_period": 26},
+                         timeframe="weekly", price_source="hlc3")
+services.run_ma_comparison("RELIANCE.NS", [
+    {"fast_type": "sma", "fast_period": 14, "slow_type": "sma", "slow_period": 26},
+    {"fast_type": "sma", "fast_period": 13, "slow_type": "sma", "slow_period": 26},
+])
+```
 
 ## Index options engine (NIFTY / BANKNIFTY)
 
@@ -375,7 +417,7 @@ overlap each test block are purged, with a 5-day embargo.
 
 #### 5. Walk-forward timing on NIFTY 50
 
-| | MA crossover (walk-forward) | MA crossover (in-sample best) | Buy & hold |
+| | SMA crossover (walk-forward) | SMA crossover (in-sample best) | Buy & hold |
 |---|---|---|---|
 | CAGR | 11.0% | 11.3% | 10.8% |
 | Sharpe | 0.41 | 0.45 | 0.31 |
@@ -423,7 +465,7 @@ src/qtap/
 ├── pipelines.py             # v2 end-to-end studies
 └── __main__.py              # CLI
 docs/knowledge/              # RAG corpus: metrics, methodology, statistical tests, limitations
-tests/                       # 163 tests: quant, statistics, services, AI layer, API, dashboard, options
+tests/                       # 187 tests: quant, statistics, services, AI layer, API, dashboard, options, moving averages
 reports/                     # generated v2 research reports and figures
 ```
 

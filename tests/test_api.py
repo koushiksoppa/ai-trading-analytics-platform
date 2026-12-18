@@ -22,7 +22,8 @@ def test_health_reports_no_llm_and_no_execution(client):
 def test_instruments_and_strategies(client):
     inst = client.get("/instruments").json()
     assert "RELIANCE.NS" in inst["snapshot"]["tickers"]
-    assert set(client.get("/strategies").json()) == {"ma_crossover", "tsmom", "rsi_reversion", "bollinger_reversion"}
+    assert set(client.get("/strategies").json()) == {"ma_crossover", "ma_cross", "price_ma", "tsmom", "rsi_reversion",
+                                                    "bollinger_reversion"}
 
 
 def test_market_endpoints(client):

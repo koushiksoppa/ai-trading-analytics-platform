@@ -79,3 +79,25 @@ Branch: `feature/index-options-engine` (from `main` at `03787b3`). Full suite: 1
 2. Add a BANKNIFTY index series (or rely on `underlying_price` in the chain file).
 3. Verify `contract_specs.json` rules and `CostModel` rates for the backtest period.
 4. Add a SPAN-style margin model before evaluating short-premium strategies on capital.
+
+---
+
+# Build progress - configurable moving averages (Strategy Lab)
+
+Branch: `feature/advanced-moving-averages` (based on `feature/index-options-engine`, so merge it
+after the options PR).
+
+| Item | Status | Evidence |
+|---|---|---|
+| Audit: the original strategy uses SMA for both lines (state-based); relabelled "SMA crossover", calculation unchanged | Done | test asserts the original formula |
+| SMA/EMA helper with integer-period validation | Done | `tests/test_moving_averages.py` |
+| Configurable crossover (independent fast/slow types and periods), event-based BUY/SELL on previous-vs-current bar | Done | crossover-detection, mixed-type and no-future-data tests |
+| Single moving-average price rule | Done | rule test |
+| Timeframe (daily/weekly/monthly), date range, price source; annualisation per timeframe | Done | resampling and price-source tests |
+| Backtest integration (existing engine, costs, 1-bar lag): total return, CAGR, Sharpe, max drawdown, win rate, trades, equity vs buy & hold | Done | signal-timing and metric-consistency tests |
+| Comparison of several configurations on an identical window, capital and costs | Done | identical-window test |
+| Strategy Lab "Moving averages" tab (signals chart, validation messages, comparison editor) | Done | AppTest dashboard tests |
+| Agent tools accept SMA/EMA type parameters | Done | tool test |
+
+Note: committed v2 reports under `reports/` still read "MA crossover". They are generated
+artifacts and will say "SMA crossover" the next time `python -m qtap walkforward` is run.

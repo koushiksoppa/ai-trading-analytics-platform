@@ -325,7 +325,9 @@ def scan_cointegrated_pairs(start=None, end=None, same_sector_only=True, max_pai
 
 # ------------------------------------------------------------------ backtesting
 def list_strategies() -> dict:
-    return {name: {"defaults": bt.strategy_params(name), "doc": (fn.__doc__ or "").strip().splitlines()[0]}
+    from qtap.backtest.strategies import STRATEGY_LABELS
+    return {name: {"label": STRATEGY_LABELS.get(name, name), "defaults": bt.strategy_params(name),
+                   "doc": (fn.__doc__ or "").strip().splitlines()[0]}
             for name, fn in STRATEGIES.items()}
 
 
@@ -360,7 +362,7 @@ def run_strategy_backtest(instrument: str, strategy: str, params: dict | None = 
 
 
 DEFAULT_COMPARISON = [
-    {"strategy": "ma_crossover", "params": {"fast": 50, "slow": 200}, "name": "MA crossover 50/200"},
+    {"strategy": "ma_crossover", "params": {"fast": 50, "slow": 200}, "name": "SMA crossover 50/200"},
     {"strategy": "tsmom", "params": {"lookback": 126, "long_only": True}, "name": "Time-series momentum"},
     {"strategy": "rsi_reversion", "params": {}, "name": "RSI mean reversion"},
     {"strategy": "bollinger_reversion", "params": {}, "name": "Bollinger mean reversion"},
@@ -415,6 +417,193 @@ def run_oos_validation(instrument: str, strategy: str, param_grid: dict, train_f
     }
     if include_series:
         out["series"] = {"test_equity": series_points(risk.equity_curve(res["test_returns"]))}
+    return to_jsonable(out)
+
+
+# ------------------------------------------------------------------ moving-average lab
+TIMEFRAMES = {"daily": (None, 252), "weekly": ("W-FRI", 52), "monthly": ("ME", 12)}
+PRICE_SOURCES = {
+    "close": "Close", "open": "Open", "high": "High", "low": "Low",
+    "hl2": "(High + Low) / 2", "hlc3": "Typical (High + Low + Close) / 3", "ohlc4": "(Open + High + Low + Close) / 4",
+}
+_PRICE_COLUMNS = {"close": ["Close"], "open": ["Open"], "high": ["High"], "low": ["Low"], "hl2": ["High", "Low"],
+                  "hlc3": ["High", "Low", "Close"], "ohlc4": ["Open", "High", "Low", "Close"]}
+
+
+def load_bars(instrument: str, timeframe="daily", start=None, end=None, min_rows=30) -> pd.DataFrame:
+    """OHLCV bars at a daily, weekly (Friday) or monthly (month-end) timeframe.
+
+    Resampled bars only use the days inside each period, and a bar is labelled
+    at its period end, so nothing from a later period leaks in.
+    """
+    if timeframe not in TIMEFRAMES:
+        raise ServiceError(f"timeframe must be one of {sorted(TIMEFRAMES)}")
+    frame = load_instrument(instrument, start, end, min_rows=2)
+    name = frame.attrs["instrument"]
+    rule = TIMEFRAMES[timeframe][0]
+    if rule:
+        agg = {c: f for c, f in (("Open", "first"), ("High", "max"), ("Low", "min"), ("Close", "last"),
+                                 ("Volume", "sum")) if c in frame}
+        frame = frame.resample(rule).agg(agg).dropna(subset=["Close"])
+    if len(frame) < min_rows:
+        raise ServiceError(f"{name} has only {len(frame)} {timeframe} bars in the requested window (need {min_rows})")
+    frame.attrs["instrument"] = name
+    return frame
+
+
+def price_series(frame: pd.DataFrame, source="close") -> pd.Series:
+    """The price the moving averages are computed on (trades are always valued at the close)."""
+    if source not in _PRICE_COLUMNS:
+        raise ServiceError(f"price source must be one of {sorted(_PRICE_COLUMNS)}")
+    missing = [c for c in _PRICE_COLUMNS[source] if c not in frame or frame[c].isna().all()]
+    if missing:
+        raise ServiceError(f"price source '{source}' needs columns {missing}, which this instrument lacks")
+    return frame[_PRICE_COLUMNS[source]].mean(axis=1)
+
+
+def _ma_spec(cfg: dict) -> tuple[str, dict, str]:
+    """Normalise one MA configuration into (strategy, params, label), validating periods and types."""
+    from qtap.backtest.strategies import validate_ma_periods
+    from qtap.indicators.technical import MA_TYPES, validate_period
+
+    kind = cfg.get("kind", "crossover")
+    long_only = bool(cfg.get("long_only", True))
+    try:
+        if kind == "crossover":
+            ft, sl = str(cfg.get("fast_type", "sma")).lower(), str(cfg.get("slow_type", "sma")).lower()
+            for t in (ft, sl):
+                if t not in MA_TYPES:
+                    raise ValueError(f"moving-average type must be SMA or EMA, got {t!r}")
+            f, s = validate_ma_periods(cfg.get("fast_period"), cfg.get("slow_period"))
+            params = {"fast": f, "slow": s, "fast_type": ft, "slow_type": sl, "long_only": long_only}
+            return "ma_cross", params, f"{ft.upper()} {f} / {sl.upper()} {s}"
+        if kind == "single":
+            t = str(cfg.get("ma_type", "sma")).lower()
+            if t not in MA_TYPES:
+                raise ValueError(f"moving-average type must be SMA or EMA, got {t!r}")
+            p = validate_period(cfg.get("period"), "period")
+            return "price_ma", {"period": p, "ma_type": t, "long_only": long_only}, f"Price vs {t.upper()} {p}"
+    except (TypeError, ValueError) as exc:
+        raise ServiceError(str(exc)) from exc
+    raise ServiceError("kind must be 'crossover' or 'single'")
+
+
+def _ma_lines(signal_price, strategy, params) -> dict:
+    from qtap.indicators.technical import moving_average
+
+    if strategy == "ma_cross":
+        return {f"{params['fast_type'].upper()} {params['fast']}":
+                moving_average(signal_price, params["fast"], params["fast_type"]),
+                f"{params['slow_type'].upper()} {params['slow']}":
+                moving_average(signal_price, params["slow"], params["slow_type"])}
+    return {f"{params['ma_type'].upper()} {params['period']}":
+            moving_average(signal_price, params["period"], params["ma_type"])}
+
+
+def _signal_events(signal: pd.Series) -> list[dict]:
+    """BUY/SELL markers on the bar where the decision was made (executed on the next bar)."""
+    change = signal.diff().fillna(signal)
+    return [{"date": d.date().isoformat(), "action": "BUY" if v > 0 else "SELL", "position_after": float(signal[d])}
+            for d, v in change[change != 0].items()]
+
+
+def run_ma_backtest(instrument: str, config: dict, timeframe="daily", price_source="close", start=None, end=None,
+                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, include_series=True) -> dict:
+    """Backtest one moving-average configuration with the standard engine and cost model."""
+    strategy, params, label = _ma_spec(config)
+    bars = load_bars(instrument, timeframe, start, end)
+    close, ppy = bars["Close"].rename(bars.attrs["instrument"]), TIMEFRAMES[timeframe][1]
+    sig_price = price_series(bars, price_source)
+    warmup = params.get("slow", params.get("period"))
+    if len(close) <= warmup + 2:
+        raise ServiceError(f"not enough {timeframe} bars ({len(close)}) for a {warmup}-period moving average")
+    try:
+        run = bt.run_strategy(close, strategy, params, commission_bps=commission_bps, slippage_bps=slippage_bps,
+                              name=label, signal_price=sig_price, periods=ppy)
+    except ValueError as exc:
+        raise ServiceError(str(exc)) from exc
+    res = run.result
+    m = _metrics(run.summary())
+    bench = run.benchmark_returns
+    out = {
+        "instrument": close.name, "label": label, "strategy": strategy, "params": params, "timeframe": timeframe,
+        "price_source": price_source, "initial_capital": initial_capital,
+        "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
+        "execution": "signal at the close of bar t, position from bar t+1 (no look-ahead)",
+        "window_start": res.returns.index[0].date().isoformat(), "window_end": res.returns.index[-1].date().isoformat(),
+        "metrics": m, "final_equity": initial_capital * (1 + m["Total Return"]),
+        "benchmark": {"name": f"Buy & hold {close.name}",
+                      "metrics": {**_metrics(risk.performance_summary(bench, name="buy_and_hold", periods=ppy)),
+                                  "Total Return": to_jsonable((1 + bench).prod() - 1)}},
+        "signals": _signal_events(run.signal),
+        "trades": to_jsonable(run.trades.to_dict(orient="records")),
+    }
+    if include_series:
+        out["series"] = {
+            "equity": series_points(initial_capital * res.equity),
+            "benchmark_equity": series_points(initial_capital * risk.equity_curve(bench)),
+            "drawdown": series_points(risk.drawdown_series(res.returns)),
+            "price": series_points(sig_price), "close": series_points(close),
+            "moving_averages": {k: series_points(v) for k, v in _ma_lines(sig_price, strategy, params).items()},
+        }
+    return to_jsonable(out)
+
+
+def run_ma_comparison(instrument: str, configs: list[dict], timeframe="daily", price_source="close", start=None,
+                      end=None, initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0,
+                      include_series=True) -> dict:
+    """Compare MA configurations on identical data, period, costs and capital.
+
+    Every configuration is evaluated from the same start date: the first bar on
+    which *all* of their moving averages exist. A position opened by an earlier
+    crossover in a faster configuration is carried into the window, as it would be
+    in practice. Trades are counted if they close inside the window.
+    """
+    if not 1 <= len(configs) <= 8:
+        raise ServiceError("compare between 1 and 8 configurations")
+    specs = [_ma_spec(c) for c in configs]
+    labels = [label for _, _, label in specs]
+    dupes = sorted({label for label in labels if labels.count(label) > 1})
+    if dupes:
+        raise ServiceError("duplicate configurations: " + ", ".join(dupes))
+    bars = load_bars(instrument, timeframe, start, end)
+    close, ppy = bars["Close"].rename(bars.attrs["instrument"]), TIMEFRAMES[timeframe][1]
+    sig_price = price_series(bars, price_source)
+    runs = []
+    for strategy, params, label in specs:
+        try:
+            run = bt.run_strategy(close, strategy, params, commission_bps=commission_bps, slippage_bps=slippage_bps,
+                                  name=label, signal_price=sig_price, periods=ppy)
+        except ValueError as exc:
+            raise ServiceError(f"{label}: {exc}") from exc
+        runs.append((label, run, _ma_lines(sig_price, strategy, params)))
+    starts = [max((line.first_valid_index() or close.index[-1]) for line in lines.values()) for _, _, lines in runs]
+    common = max(starts)
+    window = close.pct_change().loc[common:].iloc[1:]
+    if len(window) < 10:
+        raise ServiceError("the common evaluation window is too short; widen the date range or shorten the periods")
+    table, curves = {}, {}
+    for label, run, _ in runs:
+        r = run.result.returns.reindex(window.index).fillna(0.0)
+        trades = run.trades[run.trades["exit_date"] > common] if not run.trades.empty else run.trades
+        tstats = bt.trade_statistics(trades)
+        table[label] = {**_metrics(risk.performance_summary(r, window, label, periods=ppy)),
+                        "Total Return": to_jsonable((1 + r).prod() - 1),
+                        "n_trades": tstats["n_trades"], "win_rate": to_jsonable(tstats["win_rate"])}
+        curves[label] = initial_capital * risk.equity_curve(r)
+    bh = f"Buy & hold {close.name}"
+    table[bh] = {**_metrics(risk.performance_summary(window, name=bh, periods=ppy)),
+                 "Total Return": to_jsonable((1 + window).prod() - 1)}
+    curves[bh] = initial_capital * risk.equity_curve(window)
+    out = {"instrument": close.name, "timeframe": timeframe, "price_source": price_source,
+           "initial_capital": initial_capital, "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
+           "window_start": window.index[0].date().isoformat(), "window_end": window.index[-1].date().isoformat(),
+           "common_window_rule": "all configurations start on the first bar where every moving average exists",
+           "metrics": table,
+           "ranking_by_sharpe": sorted(labels, key=lambda label: -(table[label]["Sharpe"]
+                                                                    if table[label]["Sharpe"] is not None else -1e9))}
+    if include_series:
+        out["series"] = {k: series_points(v) for k, v in curves.items()}
     return to_jsonable(out)
 
 

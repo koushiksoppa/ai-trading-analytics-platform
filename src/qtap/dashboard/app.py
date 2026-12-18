@@ -17,7 +17,7 @@ from qtap.ai.agents import AGENTS
 from qtap.ai.llm import LLMError
 from qtap.ai.tools import run_tool
 from qtap.config import BENCHMARK
-from qtap.dashboard import charts, options_page
+from qtap.dashboard import charts, ma_lab, options_page
 from qtap.settings import get_settings
 
 st.set_page_config(page_title="AI Trading Analytics Platform", page_icon="📈", layout="wide")
@@ -55,7 +55,8 @@ def metrics_table(metrics: dict[str, dict]) -> pd.DataFrame:
     """Columns = series, rows = metric, formatted for display."""
     order = list(dict.fromkeys(k for m in metrics.values() for k in METRIC_ORDER + list(m) if k in m))
     df = pd.DataFrame(metrics).reindex(order).rename(columns={"buy_and_hold": "Buy & hold"})
-    pct_rows = {"CAGR", "Volatility", "Max Drawdown", "VaR 95% (1d)", "CVaR 95% (1d)", "Hit Rate",
+    pct_rows = {"CAGR", "Volatility", "Max Drawdown", "Hit Rate",
+                *(f"{m} 95% ({h})" for m in ("VaR", "CVaR") for h in ("1d", "1w", "1m", "1 bar")),
                 "Ann. Cost Drag", "win_rate", "avg_win", "avg_loss"}
     out = df.copy().astype(object)
     for idx in df.index:
@@ -150,7 +151,11 @@ def page_strategies():
     with c3:
         slippage = st.number_input("Slippage (bps)", 0.0, 100.0, 5.0, 0.5)
 
-    tab_cmp, tab_one, tab_oos = st.tabs(["Compare strategies", "Single backtest", "Out-of-sample validation"])
+    tab_ma, tab_cmp, tab_one, tab_oos = st.tabs(["Moving averages", "Compare strategies", "Single backtest",
+                                                 "Out-of-sample validation"])
+
+    with tab_ma:
+        ma_lab.render(inst, commission, slippage, DARK)
 
     with tab_cmp:
         res = guarded(cached_comparison, inst, commission, slippage)
@@ -164,12 +169,15 @@ def page_strategies():
         strategies = services.list_strategies()
         c1, c2 = st.columns([1, 2])
         with c1:
-            name = st.selectbox("Strategy", list(strategies), format_func=lambda s: s.replace("_", " "))
+            name = st.selectbox("Strategy", list(strategies), format_func=lambda s: strategies[s]["label"])
             st.caption(strategies[name]["doc"])
             params = {}
             for p, default in strategies[name]["defaults"].items():
                 if isinstance(default, bool):
                     params[p] = st.checkbox(p, default, key=f"{name}_{p}")
+                elif isinstance(default, str):
+                    params[p] = st.selectbox(p, ["sma", "ema"], index=["sma", "ema"].index(default),
+                                             key=f"{name}_{p}")
                 elif isinstance(default, int):
                     params[p] = int(st.number_input(p, value=default, step=1, key=f"{name}_{p}"))
                 else:
@@ -189,10 +197,11 @@ def page_strategies():
                          use_container_width=True, hide_index=True)
 
     with tab_oos:
-        st.write("Parameters are chosen on the training window only, then reported on the untouched test window.")
+        st.write("SMA crossover (state-based): parameters are chosen on the training window only, then reported "
+                 "on the untouched test window.")
         c1, c2, c3 = st.columns(3)
-        fast = c1.multiselect("fast MA candidates", [5, 10, 20, 50, 100], [10, 20, 50])
-        slow = c2.multiselect("slow MA candidates", [50, 100, 150, 200, 250], [100, 150, 200])
+        fast = c1.multiselect("fast SMA candidates", [5, 10, 20, 50, 100], [10, 20, 50])
+        slow = c2.multiselect("slow SMA candidates", [50, 100, 150, 200, 250], [100, 150, 200])
         frac = c3.slider("Training fraction", 0.5, 0.85, 0.7, 0.05)
         if fast and slow and st.button("Run validation", type="primary"):
             r = guarded(services.run_oos_validation, inst, "ma_crossover", {"fast": fast, "slow": slow}, frac,

@@ -116,7 +116,8 @@ class CointegrationArgs(Window):
     instrument_x: Instrument
 
 
-ParamValue = float | int | bool
+# str covers SMA/EMA type parameters of the moving-average strategies (validated by the strategy)
+ParamValue = bool | int | float | Annotated[str, Field(max_length=10)]
 
 
 class StrategySpec(Args):

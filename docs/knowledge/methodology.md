@@ -22,8 +22,15 @@ linear. It has no market impact, no borrow cost for shorts and no bid-ask dynami
 
 ## Strategies
 
-* **ma_crossover** (trend following): long while the fast moving average is above the slow
-  one.
+* **ma_crossover**, the **SMA crossover** (trend following, state-based): long while the fast
+  *simple* moving average is above the slow one, including from the first bar where both exist.
+* **ma_cross**, the configurable **MA crossover**: fast and slow averages are each SMA or EMA with
+  any positive integer periods (fast < slow). BUY when the fast MA crosses above the slow MA,
+  SELL when it crosses below. A cross compares the current bar with the previous bar, and the
+  position is flat until the first cross. With long-only, SELL exits to cash; otherwise it
+  reverses to short.
+* **price_ma**, the single **price vs moving average** rule: long while the price closes above its
+  SMA or EMA, out (or short) at or below it.
 * **tsmom** (time-series momentum): sign of the past `lookback` return, sized to a 15%
   volatility target.
 * **rsi_reversion** (mean reversion): buy when RSI falls below 30, exit when RSI reverts

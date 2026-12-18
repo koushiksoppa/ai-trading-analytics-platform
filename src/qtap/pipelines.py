@@ -316,7 +316,7 @@ def run_walkforward(ticker=BENCHMARK):
     bh = close.pct_change().dropna()
 
     grids = {
-        "MA crossover": (ma_crossover, {"fast": [10, 20, 50], "slow": [100, 150, 200]}),
+        "SMA crossover": (ma_crossover, {"fast": [10, 20, 50], "slow": [100, 150, 200]}),
         "TSMOM (vol-targeted)": (time_series_momentum, {"lookback": [21, 63, 126, 252], "long_only": [True]}),
     }
 
@@ -359,7 +359,7 @@ def run_walkforward(ticker=BENCHMARK):
     rep.h2("Performance (net of costs)")
     rep.table(summary)
     rep.image(charts.plot_equity_and_drawdown(rets, "walkforward_equity", f"{ticker}: walk-forward vs in-sample"))
-    rep.h2("Parameter sensitivity - full-sample Sharpe of MA crossover")
+    rep.h2("Parameter sensitivity - full-sample Sharpe of SMA crossover")
     rep.text("A robust strategy should show a smooth Sharpe surface rather than a single sharp peak.")
     rep.image(charts.plot_heatmap_grid(sens, "ma_sensitivity", "Sharpe by (fast, slow) window"))
     path = rep.save("walk_forward")
