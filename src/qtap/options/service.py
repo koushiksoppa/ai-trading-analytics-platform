@@ -61,6 +61,11 @@ def make_chain(underlying: str, source: str = SIMULATED, chain_df: pd.DataFrame 
     return SimulatedChain(close, underlying, vol_multiplier=vol_multiplier, vol_window=vol_window, r=r)
 
 
+def _float_list(values) -> list[float]:
+    """Plain Python floats for chart data, whatever array type the numerics produced."""
+    return np.asarray(values, dtype=float).ravel().tolist()
+
+
 def strategy_analysis(underlying: str, strategy: str, spot: float, expiry, as_of, sigma: float,
                       offset=None, width=None, lots: int = 1, r=DEFAULT_R, premiums: dict | None = None) -> dict:
     """Price a template strategy with Black-Scholes (or given premiums) and analyse it.
@@ -88,10 +93,10 @@ def strategy_analysis(underlying: str, strategy: str, spot: float, expiry, as_of
 
     span = max(spot * 0.12, 6 * rule.strike_step)
     grid = np.linspace(max(spot - span, rule.strike_step), spot + span, 241)
-    curves = {"expiry": strat.payoff_rupees(grid)}
+    curves = {"expiry": _float_list(strat.payoff_rupees(grid))}
     if T > 0:
         for frac, label in ((1.0, "today"), (0.5, "halfway")):
-            curves[label] = strat.value_before_expiry(grid, T * frac, sigma, r) * rule.lot_size
+            curves[label] = _float_list(strat.value_before_expiry(grid, T * frac, sigma, r) * rule.lot_size)
 
     # theta decay: model value of the position with spot and sigma held constant
     days_left = max(int(math.ceil(T * 365)), 0)
@@ -108,7 +113,7 @@ def strategy_analysis(underlying: str, strategy: str, spot: float, expiry, as_of
         "analysis": analysis, "leg_greeks": leg_greeks,
         "net_greeks_points": net,
         "net_greeks_rupees": {n: v * rule.lot_size for n, v in net.items()},
-        "payoff": {"spot": grid, "curves": curves},
+        "payoff": {"spot": _float_list(grid), "curves": curves},
         "theta_decay": {"days_to_expiry": decay_days, "position_value_rupees": decay},
         "note": "Greeks and pre-expiry curves use Black-Scholes with one flat volatility.",
     })

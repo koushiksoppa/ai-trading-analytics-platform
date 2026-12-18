@@ -40,6 +40,8 @@ def to_jsonable(obj, max_rows=None):
     """Recursively convert numpy/pandas objects to JSON-safe Python values."""
     if obj is None or isinstance(obj, (str, bool)):
         return obj
+    if obj is pd.NA or obj is pd.NaT:
+        return None
     if isinstance(obj, (np.bool_,)):
         return bool(obj)
     if isinstance(obj, (int, np.integer)):
@@ -57,8 +59,11 @@ def to_jsonable(obj, max_rows=None):
         return {str(to_jsonable(c)): to_jsonable(df[c]) for c in df.columns}
     if isinstance(obj, dict):
         return {str(k): to_jsonable(v, max_rows) for k, v in obj.items()}
-    if isinstance(obj, np.ndarray):
+    if isinstance(obj, (np.ndarray, pd.Index, pd.api.extensions.ExtensionArray)):
+        # array-likes must become lists; falling through to str() would turn numbers into text
         return [to_jsonable(v, max_rows) for v in obj.tolist()]
+    if isinstance(obj, np.generic):
+        return to_jsonable(obj.item())
     if isinstance(obj, (list, tuple, set)):
         return [to_jsonable(v, max_rows) for v in obj]
     if isinstance(obj, Path):
