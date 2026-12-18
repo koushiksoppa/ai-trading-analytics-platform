@@ -7,4 +7,4 @@ an agentic AI research layer that uses those deterministic tools through
 controlled, validated tool calls.
 """
 
-__version__ = "3.0.0"
+__version__ = "4.0.0"

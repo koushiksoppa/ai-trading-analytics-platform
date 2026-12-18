@@ -63,7 +63,7 @@ def _specs_from_table(df: pd.DataFrame, start: str) -> list[dict]:
 
 
 def render_compare(dark=False):
-    st.header("Strategy comparison")
+    st.header("Strategy Comparison")
     st.caption("Compare equity rules, pairs and options strategies on one window, one capital base and the stated "
                "costs. Differences in data or assumptions are listed under each comparison.")
     preset = st.selectbox("Start from a preset", list(PRESETS), key="cmp_preset")
@@ -147,7 +147,7 @@ DEFAULT_GRIDS = {"donchian_breakout": "entry_n: 20, 55, 100; exit_n: 10, 20", "m
 
 
 def render_research(dark=False):
-    st.header("Backtesting & research validation")
+    st.header("Backtesting & Research")
     st.caption("How much should a backtest be trusted? Parameters are chosen on training data only, checked on a "
                "validation period, and reported once on an untouched test period, with sensitivity, stability, "
                "regime and Monte Carlo diagnostics.")
@@ -224,7 +224,7 @@ def _risk_neutral_check():
 
 
 def render_portfolio(dark=False):
-    st.header("Portfolio analytics")
+    st.header("Portfolio Analytics")
     st.caption("Allocation, sizing overlays and risk monitoring on trailing windows (no look-ahead). Figures are "
                "estimates, not exchange or broker margin requirements.")
     tickers = services.snapshot_tickers()

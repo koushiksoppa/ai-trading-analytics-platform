@@ -293,7 +293,8 @@ def monthly_heatmap(monthly: dict, title="Monthly returns", dark=False):
             for row in monthly["values"]]
     fig = go.Figure(go.Heatmap(z=vals, x=monthly["columns"], y=[str(y) for y in monthly["years"]], zmin=-lim, zmax=lim,
                                colorscale=[[0, red], [0.5, mid], [1, blue]], text=text, texttemplate="%{text}",
-                               xgap=2, ygap=2, hovertemplate="%{y} %{x}: %{z:.2%}<extra></extra>"))
+                               textfont=dict(size=9), xgap=2, ygap=2,
+                               hovertemplate="%{y} %{x}: %{z:.2%}<extra></extra>"))
     fig.update_layout(title=dict(text=title, x=0, font=dict(size=14)), height=max(260, 28 * len(monthly["years"]) + 90),
                       margin=dict(l=10, r=10, t=40, b=10))
     return fig

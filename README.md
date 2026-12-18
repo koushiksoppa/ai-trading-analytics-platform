@@ -1,23 +1,38 @@
-# AI Trading Analytics Platform
+# AI Trading Analytics Platform (QTAP)
 
-An agentic AI research platform for systematic equity strategies on the NSE (NIFTY 50
-universe). A tested quantitative engine (technical and risk analytics, statistical tests,
-factor research, statistical arbitrage, portfolio construction, walk-forward ML and a
-cost-aware backtester) is exposed through a REST API, an interactive Streamlit dashboard
-and an **AI research assistant that can only work through validated, deterministic tools**.
+A quantitative trading **strategy research platform** for NSE markets: NIFTY 50 stocks, the
+NIFTY 50 and NIFTY BANK indices, and NIFTY/BANKNIFTY index options. You can:
 
-The guiding rule is **the application calculates; the model explains**. Every number a
-user sees is computed by Python. The LLM selects tools and writes prose, and a grounding
-check flags any figure in its answer that no tool produced.
+1. Pick a strategy from a categorised library.
+2. Read what it does and what it risks.
+3. Configure it and see its signals on the chart.
+4. Backtest it with explicit execution and cost assumptions.
+5. Compare it with other strategies.
+6. Stress-test it (train/validation/test, walk-forward, sensitivity, regimes, Monte Carlo).
 
-> This is a research platform on historical data. It is not investment advice and it has no
-> broker connection or order execution of any kind.
+Data limitations are shown alongside the results.
 
-**Version history.** v1.0 was a set of indicator scripts (charts kept in
-[`docs/v1-screenshots`](docs/v1-screenshots)). v2.0 rebuilt it into the tested `qtap`
-research package. v3.0 adds the statistical research suite, the strategy research layer,
-the agentic AI layer, the API and the dashboard. Architecture and decisions:
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Build log: [`docs/PROGRESS.md`](docs/PROGRESS.md).
+The guiding rule is **the application calculates; the model explains**. Every number is computed
+by deterministic Python. The optional AI assistant only selects validated tools and explains their
+outputs, and a grounding check flags any figure it did not get from a tool.
+
+> Research on historical (or clearly labelled **simulated**) data only. Not investment advice.
+> No broker connection and no order execution of any kind.
+
+**Version history.**
+* v1.0: indicator scripts.
+* v2.0: the tested `qtap` research package.
+* v3.0: statistics, the agentic AI layer, the API and the dashboard, plus the index options engine
+  and configurable moving averages.
+* **v4.0**: the Equity & Technical Strategy Lab and the Options Strategy Lab (33 strategies), a
+  strategy library, a unified comparison engine, research validation, portfolio analytics,
+  BANKNIFTY data and next-bar-open execution. See [RELEASE_NOTES.md](RELEASE_NOTES.md).
+
+**Documentation:** [install](docs/INSTALL.md) · [configuration](docs/CONFIGURATION.md) ·
+[architecture](docs/ARCHITECTURE.md) · [data sources](docs/DATA.md) ·
+[strategy reference](docs/STRATEGIES.md) · [backtesting assumptions](docs/BACKTESTING.md) ·
+[options modelling](docs/OPTIONS_MODELLING.md) · [testing](docs/TESTING.md) ·
+[progress log](docs/PROGRESS.md)
 
 ---
 
@@ -25,15 +40,27 @@ the agentic AI layer, the API and the dashboard. Architecture and decisions:
 
 | Area | Capabilities |
 |---|---|
-| Market research | OHLCV processing, SMA/EMA, Wilder RSI, MACD, Bollinger Bands, ATR, log returns, rolling volatility, volatility regime, look-ahead-free unusual move detection |
-| Risk analytics | CAGR, volatility, Sharpe, Sortino, Calmar, max drawdown, VaR (historical / Gaussian / Cornish-Fisher, 95% and 99%), CVaR, beta, information ratio, portfolio risk contributions and diversification ratio |
-| Statistical research | ADF and KPSS with a reconciled verdict, OLS market model with Newey-West errors, Engle-Granger cointegration with half-life, one-sample and paired t-tests, Jarque-Bera and tail analysis, correlation/covariance |
-| Backtesting | SMA crossover, configurable SMA/EMA crossover and single-MA rules, time-series momentum, RSI and Bollinger mean reversion; 1-bar execution lag; commission and slippage; full / fixed-fraction / volatility-target position sizing; trade log; comparison against buy & hold; train/test and walk-forward validation |
-| Portfolio and factor research | 6 allocators (incl. risk parity and HRP), shrunk covariance, 8 alpha factors with IC analysis, pairs trading, purged walk-forward ML |
-| Agentic AI | Five agent capabilities (market, quant, backtest, risk, reporting) under one orchestrator; allowlisted tools with strict input and output validation; human approval for consequential actions; execution traces; FAISS RAG over research documents; grounding check |
-| Index options | NIFTY / BANKNIFTY: Black-Scholes pricing, Greeks, implied volatility, date-aware contract specs, 7 strategies with exact payoff analysis, option-chain CSV validation, multi-leg backtester with costs and expiry settlement (historical or clearly labelled simulated data) |
-| Interfaces | Streamlit dashboard (8 pages), FastAPI (OpenAPI docs at `/docs`), CLI (`python -m qtap`) |
-| Data | Offline NSE snapshot (32 NIFTY 50 stocks + index, 2015-2026) and validated user-uploaded OHLCV CSVs; SQLite by default, PostgreSQL via `DATABASE_URL` |
+| Equity & Technical Strategy Lab | Any number of SMA/EMA lines with add/remove, visibility and legends; crossover *events* and state filters with AND confirmations (e.g. EMA 9 crosses above EMA 21 **and** price above SMA 200); Bollinger Band mean reversion (SMA/EMA basis, any SD, touch / close-outside / re-entry entries, middle / opposite / z-score exits); z-score reversion; RSI; MACD; momentum; Donchian and ATR-channel breakouts; volatility-targeted trend; pairs trading; long-only / long-short / short-only; % or ATR stops and targets; fixed-fraction or vol-target sizing; daily / weekly / monthly; candlestick chart with BUY/SELL markers and indicator panels |
+| Indices | NIFTY 50 (`^NSEI`) and NIFTY BANK (`^NSEBANK`, validated, added in v4) with a synchronised comparison view; never substituted for each other |
+| Options Strategy Lab | NIFTY/BANKNIFTY, 33 strategies (directional, neutral, volatility, advanced multi-leg, income/portfolio); exact max profit/loss and breakevens for single-expiry structures, model-based profiles for calendars/diagonals, Greeks, theta decay, IV by strike, risk warnings, margin status; research templates (0DTE, 9:20 AM, 45 DTE, expiry day, IV regimes, calendars); historical-CSV or simulated chains, always labelled |
+| Execution | Signal-close (default) or next-bar-open fills; costs charged once on turnover; options filled at next-bar quotes with spread/slippage and statutory charges; missing prices never invented |
+| Comparison | Equity rules, pairs and options on one window and capital: total return, CAGR, volatility, Sharpe, Sortino, drawdown, win rate, profit factor, trades, equity and drawdown curves, monthly returns, trade distributions, plus disclosures of incompatible assumptions |
+| Research validation | Train / validation / untouched test, walk-forward, cost and slippage sensitivity, parameter stability, look-ahead-free regime analysis, trade bootstrap, block-bootstrap Monte Carlo (real-world), risk-neutral MC pricing check |
+| Portfolio & risk | 6 allocators incl. risk parity and HRP, volatility targeting, fractional Kelly (capped), rebalance-frequency comparison, risk contributions, concentration (HHI, effective N), sector exposure, drawdown episodes; full risk metrics incl. three VaR methods and CVaR |
+| Statistics & factors | ADF/KPSS, OLS with Newey-West errors, cointegration, hypothesis tests, distributions; 8 alpha factors with IC; purged walk-forward ML |
+| AI layer | Five agent capabilities under one orchestrator; allowlisted, validated tools (incl. strategy library and rule backtests); human approval for consequential actions; traces; FAISS RAG; grounding check |
+| Interfaces | Streamlit (Market Overview, Equity Strategy Lab, Options Strategy Lab, Strategy Comparison, Backtesting & Research, Risk Analytics, Portfolio Analytics, AI Research Assistant, plus Statistical Research, AI Research Workflow, Datasets & Knowledge), FastAPI, CLI |
+| Data | Offline NSE daily snapshot 2015-2026 (32 stocks + 2 indices), validated uploads (OHLCV and option chains); SQLite or PostgreSQL |
+
+### Feature status
+
+| Status | Features |
+|---|---|
+| **Implemented and backtestable on bundled data** | All equity/technical rule strategies, pairs, NIFTY/BANKNIFTY comparison, portfolio analytics, comparison and validation, options strategies on **simulated** chains |
+| **Implemented; genuine results need your data** | Options backtests on real NSE prices (upload a historical option-chain CSV); intraday options templates (0DTE, 9:20 AM): engine and IST session rules done, intraday chain data required; VWAP: needs intraday bars |
+| **Payoff simulation only** | Covered call, protective put, collar, wheel phase 2 (the underlying leg needs futures/ETF data to backtest) |
+| **Approximated / model-dependent** | Calendar, diagonal and double-calendar profiles (Black-Scholes back-leg value); simulated option prices (flat volatility, no skew) |
+| **Not modelled** | Short-option margin (SPAN + exposure); point-in-time index membership; intraday equity data |
 
 ## Architecture
 
@@ -106,7 +133,7 @@ streamlit run src/qtap/dashboard/app.py   # dashboard  -> http://localhost:8501
 uvicorn qtap.api.main:app --port 8000     # REST API   -> http://localhost:8000/docs
 python -m qtap research RELIANCE.NS       # agentic research report (no key needed)
 python -m qtap ask "Is TCS cointegrated with INFY since 2021?"   # needs OPENAI_API_KEY
-pytest                                    # 187 tests, fully offline
+pytest                                    # full suite, fully offline (see docs/TESTING.md)
 ```
 
 The v2 research pipelines are unchanged:
@@ -141,6 +168,12 @@ python -m qtap download                     # refresh the snapshot (changes ever
 | `POST /assistant/ask` | Research assistant (503 without a key) |
 | `GET /approvals`, `POST /approvals/{id}/decision` | Human approval of consequential actions |
 | `POST /knowledge/search`, `POST /knowledge/documents` | RAG search and document upload |
+| `GET /library`, `GET /library/{key}` | Strategy library (descriptions, categories, statuses) |
+| `GET /equity/strategies`, `POST /equity/backtest` | Rule-strategy schemas and backtests (execution model, sizing, timeframe) |
+| `GET /indices/compare` | NIFTY vs BANKNIFTY |
+| `POST /compare` | Unified comparison of equity, pairs and options strategies |
+| `POST /research/validation`, `POST /portfolio/analytics` | Validation suite; portfolio analytics |
+| `GET /options/strategies`, `GET /options/templates`, `POST /options/analyze`, `POST /options/backtest` | Options lab (simulated chains, labelled) |
 
 ---
 
@@ -168,13 +201,13 @@ these deterministic risk flags:
 This is the intended behaviour. The platform reports negative findings as plainly as positive
 ones, and the AI layer cannot describe a strategy as profitable unless the evidence shows it.
 
-## Moving-average strategies (Strategy Lab)
+## Moving-average strategies (Equity Strategy Lab, Moving averages tab)
 
 The original moving-average strategy uses **simple** moving averages for both lines and is
 labelled **SMA crossover (state-based)**: it is long whenever the fast SMA is above the slow
 SMA. Its calculation and signals are unchanged.
 
-The **Moving averages** tab in the Strategy Lab adds fully configurable strategies:
+The **Moving averages** tab in the Equity Strategy Lab provides configurable crossover strategies (the **Strategy Lab** tab generalises this to any number of averages and confirmation filters):
 
 * **MA crossover (SMA/EMA, on crosses).** Fast and slow averages each have their own type (SMA
   or EMA) and any positive integer period, for example SMA 14/SMA 26, SMA 13/SMA 26,
@@ -290,7 +323,7 @@ expiries outside the configured calendar.
 ### Running it
 
 ```bash
-streamlit run src/qtap/dashboard/app.py          # then open "Index options" in the sidebar
+streamlit run src/qtap/dashboard/app.py          # then open "Options Strategy Lab" in the sidebar
 ```
 
 The page offers the underlying and data-source selectors, expiry and strike selection with
@@ -456,7 +489,10 @@ src/qtap/
 ├── portfolio/optimizers.py  # covariance estimators + 6 allocators
 ├── ml/                      # features, purged walk-forward model
 ├── reporting/               # matplotlib charts + markdown reports (v2 pipelines)
-├── options/                 # index options: pricing, contracts, strategies, data, costs, backtest
+├── options/                 # index options: pricing, contracts, 33 strategies, data, costs, backtest, templates
+├── signals/                 # equity rule engine: indicators, conditions, state machine, strategies, runner
+├── strategy_library/        # descriptions, categories and statuses for every strategy
+├── compare.py               # unified strategy comparison with disclosures
 ├── ai/                      # tools, agents, orchestrator, rag, grounding, trace, llm
 ├── api/main.py              # FastAPI backend
 ├── dashboard/               # Streamlit app + Plotly charts
@@ -465,7 +501,7 @@ src/qtap/
 ├── pipelines.py             # v2 end-to-end studies
 └── __main__.py              # CLI
 docs/knowledge/              # RAG corpus: metrics, methodology, statistical tests, limitations
-tests/                       # 187 tests: quant, statistics, services, AI layer, API, dashboard, options, moving averages
+tests/                       # unit, integration, API and dashboard tests (docs/TESTING.md)
 reports/                     # generated v2 research reports and figures
 ```
 

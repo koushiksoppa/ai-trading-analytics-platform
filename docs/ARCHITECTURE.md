@@ -133,3 +133,49 @@ Key decisions:
   round limit, approval gating and grounding flags. RAG tests use the local embedder.
 * **API integration** with FastAPI `TestClient` against a temporary SQLite database.
 * **Regression**: the original 21 v2 tests stay green after every milestone.
+
+---
+
+# v4 architecture: strategy research platform
+
+```
+                      Streamlit (8 primary sections)        FastAPI           Agent tools
+                                    \                         |                  /
+                                     +---- qtap.services (JSON-safe) ---------+
+                                     |            |              |            |
+   strategy_library  <---- describes ---  signals (equity rules)   options (33 templates)
+   (catalog, statuses)                    indicators/conditions    pricing, contracts, data,
+                                          state machine, runner    costs, backtest, templates
+                                                   \                    /
+                                         backtest.engine (signal_close | next_open)
+                                         backtest.results.StandardResult
+                                                   |
+                         compare (one window/capital + disclosures)   research.validation
+                                                   |
+                                     portfolio.optimizers + portfolio.analytics
+```
+
+Design rules:
+
+1. **One standard result.** Every engine returns `StandardResult` (returns, trades, data source,
+   timeframe, execution, capital, costs). Comparison and validation work on that, so every
+   strategy is measured the same way.
+2. **Signal timing is separate from fill timing.** Strategies only decide positions at closes;
+   the engine fills them per the execution model.
+3. **Status is derived, not declared.** The library computes each strategy's status from its
+   engine and data needs, and tests enforce it against the options requirement flags.
+4. **No silent substitution.** Missing BANKNIFTY data, missing quotes and missing opens are
+   reported, never replaced.
+5. **Labels travel with results.** `data_source` (HISTORICAL / SIMULATED), execution model and
+   cost model are part of every payload and are shown in the UI.
+
+| Module | Responsibility |
+|---|---|
+| `signals/indicators.py`, `conditions.py` | Price sources, Bollinger, z-score, RSI, MACD, ROC, Donchian, ATR, VWAP (intraday only); crossover events vs state |
+| `signals/engine.py` | Sequential state machine: entries, exits, stops/targets (% / ATR, close-based), reversals, re-entry blocks |
+| `signals/strategies.py`, `runner.py` | Strategy families with parameter schemas; sizing and backtest through the engine |
+| `options/strategies.py` | 33 templates, FUTURE (proxy) / ratio / back-month legs, exact and model-based analysis, warnings |
+| `options/backtest.py`, `templates.py` | Multi-leg, multi-expiry, filters, intraday sessions; research templates |
+| `strategy_library/catalog.py` | Descriptions, categories, statuses; generates `docs/STRATEGIES.md` |
+| `compare.py`, `research/validation.py`, `portfolio/analytics.py` | Comparison, validation, portfolio analytics |
+| `dashboard/components.py`, `equity_lab.py`, `options_page.py`, `research_pages.py` | Reusable UI components and the new pages |
