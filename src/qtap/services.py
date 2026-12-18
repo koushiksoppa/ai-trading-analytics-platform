@@ -750,6 +750,180 @@ def index_comparison(instruments=("^NSEI", "^NSEBANK"), start=None, end=None, ti
     })
 
 
+# ------------------------------------------------------------------ comparison, validation, portfolio analytics
+def _equity_result(spec: dict, capital: float):
+    from qtap.signals.runner import run_rule_backtest
+
+    tf = spec.get("timeframe", "daily")
+    bars = load_bars(spec["instrument"], tf, spec.get("start"), spec.get("end"), min_rows=30)
+    res, _ = run_rule_backtest(bars, spec["strategy"], spec.get("params") or {}, instrument=bars.attrs["instrument"],
+                               sizing=spec.get("sizing"), sizing_kw=spec.get("sizing_kw"), capital=capital,
+                               commission_bps=spec.get("commission_bps", 3.0),
+                               slippage_bps=spec.get("slippage_bps", 5.0),
+                               execution=spec.get("execution", "signal_close"), periods=TIMEFRAMES[tf][1],
+                               timeframe=tf, name=spec.get("name"), data_source=EQUITY_DATA_SOURCE)
+    return res
+
+
+def _options_result(spec: dict, capital: float):
+    from dataclasses import fields as dc_fields
+
+    from qtap.compare import options_to_standard
+    from qtap.options import service as opt
+    from qtap.options.backtest import OptionsBacktestConfig, OptionsBacktester
+    from qtap.options.templates import build_config
+
+    chain = opt.make_chain(spec["underlying"], spec.get("source", "SIMULATED"), start=spec.get("start"),
+                           end=spec.get("end"))
+    overrides = {k: v for k, v in (spec.get("config") or {}).items()}
+    overrides["initial_capital"] = capital
+    if spec.get("template"):
+        cfg = build_config(spec["template"], overrides)
+    else:
+        allowed = {f.name for f in dc_fields(OptionsBacktestConfig)} - {"costs"}
+        unknown = set(overrides) - allowed - {"strategy"}
+        if unknown:
+            raise ServiceError(f"unknown options settings {sorted(unknown)}")
+        cfg = OptionsBacktestConfig(strategy=spec["strategy"], **{k: v for k, v in overrides.items()
+                                                                   if k != "strategy"})
+    res = OptionsBacktester(chain, cfg).run()
+    return options_to_standard(res, spec.get("name") or f"{spec['underlying']} {res['stats']['strategy']}", capital)
+
+
+def _pairs_result(spec: dict, capital: float):
+    from qtap.backtest.research import extract_trades
+    from qtap.backtest.results import StandardResult
+    from qtap.research.pairs import backtest_pair
+
+    y, x = _close(spec["instrument_y"], spec.get("start"), spec.get("end"), 250), \
+        _close(spec["instrument_x"], spec.get("start"), spec.get("end"), 250)
+    close = pd.concat([y, x], axis=1, sort=True).dropna()
+    r = backtest_pair(close, close.columns[0], close.columns[1], spec.get("entry_z", 2.0), spec.get("exit_z", 0.5),
+                      spec.get("stop_z", 4.0))
+    tr = extract_trades(r)
+    tr["pnl"] = tr["return"] * capital
+    return StandardResult(spec.get("name") or f"Pairs {close.columns[0]}/{close.columns[1]}", r.returns, tr,
+                          f"{close.columns[0]} vs {close.columns[1]}", EQUITY_DATA_SOURCE, capital=capital,
+                          costs="8 bps per unit turnover")
+
+
+def compare_strategies_payload(specs: list[dict], capital=1_000_000.0, common_window=True) -> dict:
+    """Run and compare several strategies (equity rules, pairs, options) on one window and capital.
+
+    Each spec has ``kind`` in {'equity', 'pairs', 'options'} plus that kind's settings.
+    """
+    from qtap.compare import compare
+
+    if not 1 <= len(specs) <= 8:
+        raise ServiceError("compare between 1 and 8 strategies")
+    builders = {"equity": _equity_result, "pairs": _pairs_result, "options": _options_result}
+    results = []
+    for i, spec in enumerate(specs, 1):
+        kind = spec.get("kind")
+        if kind not in builders:
+            raise ServiceError(f"strategy {i}: kind must be one of {sorted(builders)}")
+        try:
+            results.append(builders[kind](spec, capital))
+        except (ValueError, KeyError) as exc:
+            raise ServiceError(f"strategy {i}: {str(exc).strip(chr(39))}") from exc
+    try:
+        c = compare(results, common_window)
+    except ValueError as exc:
+        raise ServiceError(str(exc)) from exc
+    return to_jsonable({
+        "window_start": c["window"][0], "window_end": c["window"][1], "capital": c["capital"],
+        "metrics": c["metrics"], "disclosures": c["disclosures"], "assumptions": c["assumptions"],
+        "equity": {k: series_points(v) for k, v in c["equity"].items()},
+        "drawdown": {k: series_points(v) for k, v in c["drawdown"].items()},
+        "monthly": {k: {"years": [int(y) for y in m.index], "columns": [str(x) for x in m.columns],
+                        "values": m.to_numpy().tolist()} for k, m in c["monthly"].items()},
+        "trade_distribution": c["trade_distribution"],
+    })
+
+
+def validation_report(instrument: str, key: str, base_params: dict | None, param_grid: dict, timeframe="daily",
+                      start=None, end=None, objective="Sharpe", fractions=(0.5, 0.25, 0.25), monte_carlo_paths=500,
+                      execution="signal_close") -> dict:
+    """Research-validation suite for one rule strategy and a parameter grid."""
+    from qtap.research import validation as V
+
+    bars = load_bars(instrument, timeframe, start, end, min_rows=200)
+    ppy = TIMEFRAMES[timeframe][1]
+    kw = {"instrument": bars.attrs["instrument"], "periods": ppy, "timeframe": timeframe, "execution": execution}
+    base = dict(base_params or {})
+    try:
+        split = V.three_way_split(bars, key, base, param_grid, fractions, objective, **kw)
+        chosen = {**base, **split["chosen_params"]}
+        from qtap.signals.runner import run_rule_backtest
+        res, _ = run_rule_backtest(bars, key, chosen, **kw)
+        stability = V.parameter_stability(bars, key, base, param_grid, objective, **kw)
+        costs = V.cost_sensitivity(bars, key, chosen, **kw)
+        slip = V.slippage_sensitivity(bars, key, chosen, **kw)
+        wf = V.walk_forward_rules(bars, key, base, param_grid, train_bars=min(504, len(bars) // 2),
+                                  test_bars=max(21, min(126, len(bars) // 8)), objective=objective, **kw)
+        regimes = V.regime_analysis(res.returns, bars["Close"], ppy)
+        closed = res.trades[res.trades["exit_reason"] != "open"]["return"] if len(res.trades) else pd.Series(dtype=float)
+        boot = V.bootstrap_trades(closed) if len(closed) >= 5 else None
+        mc = V.monte_carlo_returns(res.returns, n_paths=monte_carlo_paths, periods=ppy)
+    except (ValueError, KeyError) as exc:
+        raise ServiceError(str(exc).strip("'\"")) from exc
+    return to_jsonable({
+        "instrument": bars.attrs["instrument"], "strategy": key, "objective": objective, "timeframe": timeframe,
+        "split": split, "stability": {**stability, "table": stability["table"].to_dict(orient="records")},
+        "cost_sensitivity": costs.to_dict(), "slippage_sensitivity": slip.to_dict(),
+        "walk_forward": {"metrics": wf["metrics"], "folds": wf["folds"], "equity": series_points(
+            (1 + wf["returns"]).cumprod())},
+        "regimes": regimes.to_dict(orient="index"), "bootstrap_trades": boot, "monte_carlo": mc,
+        "warning": "Optimised historical performance is not a reliable prediction of future results.",
+    })
+
+
+def portfolio_analytics(instruments: list[str], method="risk_parity", lookback=252, rebalance="monthly",
+                        vol_target: float | None = None, kelly_fraction: float | None = None, start=None, end=None,
+                        commission_bps=3.0, slippage_bps=5.0) -> dict:
+    from qtap.portfolio import analytics as PA
+    from qtap.portfolio.optimizers import ALLOCATORS, backtest_allocation, ledoit_wolf_cov, risk_contributions
+
+    if len(set(instruments)) < 2:
+        raise ServiceError("a portfolio needs at least 2 distinct instruments")
+    if method not in ALLOCATORS:
+        raise ServiceError(f"method must be one of {sorted(ALLOCATORS)}")
+    if rebalance not in PA.REBALANCE:
+        raise ServiceError(f"rebalance must be one of {sorted(PA.REBALANCE)}")
+    close = pd.concat([_close(i, start, end) for i in dict.fromkeys(instruments)], axis=1, sort=True).dropna()
+    if len(close) < lookback + 60:
+        raise ServiceError(f"need at least {lookback + 60} common rows, got {len(close)}")
+    cost_kw = {"commission_bps": commission_bps, "slippage_bps": slippage_bps}
+    base = backtest_allocation(close, method, lookback, PA.REBALANCE[rebalance], **cost_kw)
+    series = {method: base.returns}
+    if vol_target:
+        series[f"{method} + {vol_target:.0%} vol target"] = PA.vol_target_overlay(base.returns, vol_target)
+    if kelly_fraction:
+        kres, _ = PA.kelly_backtest(close, kelly_fraction, lookback, rebalance, **cost_kw)
+        series[kres.name] = kres.returns
+    start_common = max(s.dropna().index[0] for s in series.values())
+    series = {k: v.loc[start_common:] for k, v in series.items()}
+    latest_w = base.weights.iloc[-1]
+    window = close.pct_change().iloc[-lookback:].dropna()
+    cov = ledoit_wolf_cov(window)
+    rc = pd.Series(risk_contributions(latest_w.reindex(cov.index).fillna(0).values, cov.values), cov.index)
+    rebal = PA.rebalance_comparison(close, method, lookback, **cost_kw)
+    return to_jsonable({
+        "instruments": list(close.columns), "method": method, "rebalance": rebalance, "lookback": lookback,
+        "window_start": close.index[0], "window_end": close.index[-1],
+        "metrics": {k: _metrics(risk.performance_summary(v, name=k)) for k, v in series.items()},
+        "equity": {k: series_points((1 + v).cumprod()) for k, v in series.items()},
+        "latest_weights": latest_w, "risk_contributions": rc,
+        "concentration": PA.concentration(latest_w), "sector_exposure": PA.sector_exposure(latest_w, SECTORS),
+        "gross_exposure": float(latest_w.abs().sum()), "net_exposure": float(latest_w.sum()),
+        "drawdown_episodes": PA.drawdown_episodes(base.returns).to_dict(orient="records"),
+        "rebalance_comparison": {k: _metrics(risk.performance_summary(v.returns, name=k)) for k, v in rebal.items()},
+        "correlation": window.corr(),
+        "note": "Weights use trailing windows only. Kelly sizing is highly sensitive to estimated returns and is "
+                "shown as a capped fraction. No figure is an exchange or broker margin requirement.",
+    })
+
+
 # ------------------------------------------------------------------ datasets
 def register_dataset(content: bytes, filename: str, name: str | None = None) -> dict:
     from qtap.db import DatasetRecord, session_scope
