@@ -618,6 +618,138 @@ def run_ma_comparison(instrument: str, configs: list[dict], timeframe="daily", p
     return to_jsonable(out)
 
 
+# ------------------------------------------------------------------ equity & technical strategy lab
+EQUITY_DATA_SOURCE = "HISTORICAL (Yahoo Finance daily snapshot)"
+
+
+def equity_strategy_catalog() -> dict:
+    """Rule strategies with their parameter schemas (for forms and API clients)."""
+    from qtap.signals.strategies import EQUITY_STRATEGIES
+
+    return {k: {"name": s.name, "sizing_default": s.sizing_default,
+                "params": [{"name": p.name, "label": p.label, "kind": p.kind, "default": p.default, "min": p.min,
+                            "max": p.max, "choices": list(p.choices), "help": p.help} for p in s.params]}
+            for k, s in EQUITY_STRATEGIES.items()}
+
+
+def result_payload(res, include_series=True, bars: pd.DataFrame | None = None, sig=None) -> dict:
+    """JSON-safe view of a StandardResult (+ chart data when bars/signals are given)."""
+    from qtap.backtest.results import compute_metrics, monthly_returns
+
+    bench = res.benchmark_returns
+    out = {
+        "name": res.name, "instrument": res.instrument, "data_source": res.data_source,
+        "timeframe": res.timeframe, "execution_model": res.execution,
+        "execution": EXECUTION_TEXT.get(res.execution, res.execution), "costs": res.costs,
+        "capital": res.capital, "notes": res.notes, "extra": res.extra,
+        "window_start": res.returns.index[0].date().isoformat() if len(res.returns) else None,
+        "window_end": res.returns.index[-1].date().isoformat() if len(res.returns) else None,
+        "metrics": compute_metrics(res.returns, res.trades, res.periods),
+        "benchmark": None if bench is None else {
+            "name": res.benchmark_name, "metrics": compute_metrics(bench.fillna(0), None, res.periods)},
+        "trades": res.trades.to_dict(orient="records"),
+    }
+    if include_series:
+        out["series"] = {"equity": series_points(res.equity), "drawdown": series_points(res.drawdown)}
+        if bench is not None:
+            out["series"]["benchmark_equity"] = series_points(res.capital * (1 + bench.fillna(0)).cumprod())
+        mr = monthly_returns(res.returns)
+        out["monthly_returns"] = {"years": [int(y) for y in mr.index],
+                                  "columns": [str(c) for c in mr.columns], "values": mr.to_numpy().tolist()}
+    if bars is not None and sig is not None:
+        out["chart"] = {
+            "ohlc": {"dates": [d.isoformat() for d in bars.index],
+                     **{c.lower(): bars[c].tolist() for c in ("Open", "High", "Low", "Close") if c in bars}},
+            "overlays": {k: series_points(v) for k, v in sig.indicators.items()},
+            "subpanels": {k: {"series": {n: series_points(s) for n, s in v["series"].items()},
+                              "bars": series_points(v["bars"]) if v.get("bars") is not None else None,
+                              "levels": v.get("levels", []), "range": v.get("range"), "percent": v.get("percent")}
+                          for k, v in sig.subpanels.items()},
+            "markers": [{"date": e["date"].isoformat(), "action": e["action"], "side": e["side"],
+                         "reason": e["reason"], "price": e["price"]} for e in sig.events],
+        }
+    return to_jsonable(out)
+
+
+def run_equity_strategy(instrument: str, key: str, params: dict | None = None, timeframe="daily", start=None,
+                        end=None, sizing=None, sizing_kw=None, initial_capital=1_000_000.0, commission_bps=3.0,
+                        slippage_bps=5.0, execution="signal_close", include_series=True) -> dict:
+    """Backtest one rule strategy on one instrument (snapshot ticker, index or dataset)."""
+    from qtap.signals.runner import run_rule_backtest
+
+    bars = load_bars(instrument, timeframe, start, end, min_rows=30)
+    try:
+        res, sig = run_rule_backtest(bars, key, params, instrument=bars.attrs["instrument"], sizing=sizing,
+                                     sizing_kw=sizing_kw, capital=initial_capital, commission_bps=commission_bps,
+                                     slippage_bps=slippage_bps, execution=execution,
+                                     periods=TIMEFRAMES[timeframe][1], timeframe=timeframe,
+                                     data_source=EQUITY_DATA_SOURCE)
+    except (ValueError, KeyError) as exc:
+        raise ServiceError(str(exc).strip("'\"")) from exc
+    return result_payload(res, include_series, bars if include_series else None, sig if include_series else None)
+
+
+def run_pairs_strategy(instrument_y: str, instrument_x: str, start=None, end=None, entry_z=2.0, exit_z=0.5,
+                       stop_z=4.0, z_window=60, beta_window=120, initial_capital=1_000_000.0, commission_bps=3.0,
+                       slippage_bps=5.0, include_series=True) -> dict:
+    """Spread (pairs) trade via the existing cointegration engine; adds a cointegration test for context."""
+    from qtap.backtest.research import extract_trades
+    from qtap.backtest.results import StandardResult
+    from qtap.research.pairs import backtest_pair
+
+    if instrument_y == instrument_x:
+        raise ServiceError("choose two different instruments")
+    if not 0 <= exit_z < entry_z < stop_z:
+        raise ServiceError("z thresholds must satisfy 0 <= exit < entry < stop")
+    y, x = _close(instrument_y, start, end, 250), _close(instrument_x, start, end, 250)
+    close = pd.concat([y, x], axis=1, sort=True).dropna()
+    res = backtest_pair(close, close.columns[0], close.columns[1], entry_z, exit_z, stop_z, z_window, beta_window,
+                        commission_bps=commission_bps, slippage_bps=slippage_bps)
+    trades = extract_trades(res)
+    trades["pnl"] = trades["return"] * initial_capital
+    std = StandardResult(f"Pairs {close.columns[0]} / {close.columns[1]}", res.returns, trades,
+                         f"{close.columns[0]} vs {close.columns[1]}", EQUITY_DATA_SOURCE, capital=initial_capital,
+                         costs=f"{commission_bps + slippage_bps:g} bps per unit turnover",
+                         notes=["Rolling hedge ratio and z-score; dollar-neutral spread with gross exposure 1.",
+                                "A pair that was cointegrated in the past may stop being so."])
+    out = result_payload(std, include_series)
+    out["cointegration"] = to_jsonable(st.cointegration_test(close.iloc[:, 0], close.iloc[:, 1]))
+    if include_series:
+        out["spread_zscore"] = series_points(res.meta["zscore"])
+    return out
+
+
+def index_comparison(instruments=("^NSEI", "^NSEBANK"), start=None, end=None, timeframe="daily") -> dict:
+    """Side-by-side view of two or more indices: rebased prices, returns, correlation, risk.
+
+    Only instruments that exist in the data are used; a missing one is reported,
+    never replaced by another series.
+    """
+    available, missing, frames = [], [], {}
+    for i in instruments:
+        try:
+            frames[i] = load_bars(i, timeframe, start, end)["Close"]
+            available.append(i)
+        except ServiceError as exc:
+            missing.append({"instrument": i, "reason": str(exc)})
+    if len(available) < 2:
+        raise ServiceError("need data for at least two instruments: " + "; ".join(m["reason"] for m in missing))
+    close = pd.concat(frames, axis=1, sort=True).dropna()
+    rets = close.pct_change().dropna()
+    ppy = TIMEFRAMES[timeframe][1]
+    return to_jsonable({
+        "instruments": available, "missing": missing, "timeframe": timeframe,
+        "window_start": close.index[0].date().isoformat(), "window_end": close.index[-1].date().isoformat(),
+        "common_bars": int(len(close)),
+        "rebased": {c: series_points(close[c] / close[c].iloc[0] * 100) for c in close},
+        "metrics": {c: _metrics(risk.performance_summary(rets[c], name=c, periods=ppy)) for c in rets},
+        "correlation": float(rets.corr().iloc[0, 1]),
+        "rolling_correlation_63": series_points(rets.iloc[:, 0].rolling(63).corr(rets.iloc[:, 1])),
+        "beta_second_on_first": float(risk.beta(rets.iloc[:, 1], rets.iloc[:, 0])),
+        "note": "Only dates where every instrument traded are used.",
+    })
+
+
 # ------------------------------------------------------------------ datasets
 def register_dataset(content: bytes, filename: str, name: str | None = None) -> dict:
     from qtap.db import DatasetRecord, session_scope
