@@ -151,12 +151,24 @@ def _alpha(hex_colour: str, a: float) -> str:
 
 
 # ------------------------------------------------------------------ index options
+def _xy(x, y, name):
+    """Numeric, equal-length x/y arrays for Plotly, or a clear error naming the series."""
+    try:
+        xs, ys = np.asarray(x, dtype=float).ravel(), np.asarray(y, dtype=float).ravel()
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"chart series {name!r} is not numeric ({type(x).__name__}, {type(y).__name__})") from exc
+    if len(xs) != len(ys):
+        raise ValueError(f"chart series {name!r} has {len(xs)} x values but {len(ys)} y values")
+    return xs, ys
+
+
 def payoff_chart(payoff: dict, breakevens, spot: float, dark=False):
     """P&L in rupees vs underlying at expiry (and before expiry where given)."""
     labels = {"expiry": "At expiry", "today": "Today (model)", "halfway": "Halfway to expiry (model)"}
     fig = go.Figure()
     for slot, (key, values) in enumerate(payoff["curves"].items()):
-        fig.add_trace(go.Scatter(x=payoff["spot"], y=values, name=labels.get(key, key), mode="lines",
+        xs, ys = _xy(payoff["spot"], values, key)
+        fig.add_trace(go.Scatter(x=xs, y=ys, name=labels.get(key, key), mode="lines",
                                  line=dict(width=2.5 if key == "expiry" else 1.5, color=colour(slot, dark),
                                            dash="solid" if key == "expiry" else "dot"),
                                  hovertemplate="spot %{x:,.0f}: ₹%{y:,.0f}<extra>%{fullData.name}</extra>"))
@@ -173,7 +185,8 @@ def payoff_chart(payoff: dict, breakevens, spot: float, dark=False):
 
 
 def theta_decay_chart(decay: dict, dark=False):
-    fig = go.Figure(go.Scatter(x=decay["days_to_expiry"], y=decay["position_value_rupees"], mode="lines+markers",
+    xs, ys = _xy(decay["days_to_expiry"], decay["position_value_rupees"], "theta decay")
+    fig = go.Figure(go.Scatter(x=xs, y=ys, mode="lines+markers",
                                name="Position P&L", line=dict(width=2, color=colour(0, dark)), marker=dict(size=6),
                                hovertemplate="%{x} days left: ₹%{y:,.0f}<extra></extra>"))
     fig.add_hline(y=0, line=dict(width=1, color=NEUTRAL[int(dark)]))
