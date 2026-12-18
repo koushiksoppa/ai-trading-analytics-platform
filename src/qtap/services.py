@@ -420,6 +420,12 @@ def run_oos_validation(instrument: str, strategy: str, param_grid: dict, train_f
     return to_jsonable(out)
 
 
+EXECUTION_TEXT = {
+    "signal_close": "signal at the close of bar t, filled at that close; returns from bar t+1 (no look-ahead)",
+    "next_open": "signal at the close of bar t, filled at the open of bar t+1 (overnight move on the old position)",
+}
+
+
 # ------------------------------------------------------------------ moving-average lab
 TIMEFRAMES = {"daily": (None, 252), "weekly": ("W-FRI", 52), "monthly": ("ME", 12)}
 PRICE_SOURCES = {
@@ -508,7 +514,8 @@ def _signal_events(signal: pd.Series) -> list[dict]:
 
 
 def run_ma_backtest(instrument: str, config: dict, timeframe="daily", price_source="close", start=None, end=None,
-                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, include_series=True) -> dict:
+                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, include_series=True,
+                    execution="signal_close") -> dict:
     """Backtest one moving-average configuration with the standard engine and cost model."""
     strategy, params, label = _ma_spec(config)
     bars = load_bars(instrument, timeframe, start, end)
@@ -519,7 +526,8 @@ def run_ma_backtest(instrument: str, config: dict, timeframe="daily", price_sour
         raise ServiceError(f"not enough {timeframe} bars ({len(close)}) for a {warmup}-period moving average")
     try:
         run = bt.run_strategy(close, strategy, params, commission_bps=commission_bps, slippage_bps=slippage_bps,
-                              name=label, signal_price=sig_price, periods=ppy)
+                              name=label, signal_price=sig_price, periods=ppy, execution=execution,
+                              open_prices=bars.get("Open"))
     except ValueError as exc:
         raise ServiceError(str(exc)) from exc
     res = run.result
@@ -529,7 +537,8 @@ def run_ma_backtest(instrument: str, config: dict, timeframe="daily", price_sour
         "instrument": close.name, "label": label, "strategy": strategy, "params": params, "timeframe": timeframe,
         "price_source": price_source, "initial_capital": initial_capital,
         "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
-        "execution": "signal at the close of bar t, position from bar t+1 (no look-ahead)",
+        "execution": EXECUTION_TEXT[execution], "execution_model": execution,
+        "deferred_fills": res.meta.get("deferred_fills", 0),
         "window_start": res.returns.index[0].date().isoformat(), "window_end": res.returns.index[-1].date().isoformat(),
         "metrics": m, "final_equity": initial_capital * (1 + m["Total Return"]),
         "benchmark": {"name": f"Buy & hold {close.name}",
@@ -551,7 +560,7 @@ def run_ma_backtest(instrument: str, config: dict, timeframe="daily", price_sour
 
 def run_ma_comparison(instrument: str, configs: list[dict], timeframe="daily", price_source="close", start=None,
                       end=None, initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0,
-                      include_series=True) -> dict:
+                      include_series=True, execution="signal_close") -> dict:
     """Compare MA configurations on identical data, period, costs and capital.
 
     Every configuration is evaluated from the same start date: the first bar on
@@ -573,7 +582,8 @@ def run_ma_comparison(instrument: str, configs: list[dict], timeframe="daily", p
     for strategy, params, label in specs:
         try:
             run = bt.run_strategy(close, strategy, params, commission_bps=commission_bps, slippage_bps=slippage_bps,
-                                  name=label, signal_price=sig_price, periods=ppy)
+                                  name=label, signal_price=sig_price, periods=ppy, execution=execution,
+                                  open_prices=bars.get("Open"))
         except ValueError as exc:
             raise ServiceError(f"{label}: {exc}") from exc
         runs.append((label, run, _ma_lines(sig_price, strategy, params)))
@@ -597,6 +607,7 @@ def run_ma_comparison(instrument: str, configs: list[dict], timeframe="daily", p
     curves[bh] = initial_capital * risk.equity_curve(window)
     out = {"instrument": close.name, "timeframe": timeframe, "price_source": price_source,
            "initial_capital": initial_capital, "costs_bps_per_unit_turnover": commission_bps + slippage_bps,
+           "execution": EXECUTION_TEXT[execution], "execution_model": execution,
            "window_start": window.index[0].date().isoformat(), "window_end": window.index[-1].date().isoformat(),
            "common_window_rule": "all configurations start on the first bar where every moving average exists",
            "metrics": table,

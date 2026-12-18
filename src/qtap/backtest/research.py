@@ -129,13 +129,15 @@ class StrategyRun:
 def run_strategy(close: pd.Series, strategy: str, params: dict | None = None, sizing: str = "full",
                  sizing_kw: dict | None = None, commission_bps=COMMISSION_BPS,
                  slippage_bps=SLIPPAGE_BPS, cash_rate=0.0, name=None, signal_price: pd.Series | None = None,
-                 periods: int = TRADING_DAYS) -> StrategyRun:
+                 periods: int = TRADING_DAYS, execution: str = "signal_close",
+                 open_prices: pd.Series | None = None) -> StrategyRun:
     """Backtest one registered strategy on one close-price series.
 
     ``signal_price`` (aligned to ``close``) is the series the strategy reads, e.g.
     a typical price (H+L+C)/3. Trades are always valued on ``close``. Bar t's
     signal price is known at the close of bar t, and execution happens at t+1.
-    ``periods`` is bars per year for annualisation.
+    ``periods`` is bars per year for annualisation. ``execution`` is
+    'signal_close' (default) or 'next_open' (needs ``open_prices``).
     """
     params = dict(params or {})
     _check_params(strategy, params)
@@ -146,7 +148,9 @@ def run_strategy(close: pd.Series, strategy: str, params: dict | None = None, si
     weights = size_positions(signal, close, sizing, **(sizing_kw or {})).to_frame(ticker)
     result = run_backtest(weights, close.to_frame(ticker), commission_bps=commission_bps,
                           slippage_bps=slippage_bps, cash_rate=cash_rate,
-                          name=name or strategy)
+                          name=name or strategy, execution=execution,
+                          open_prices=None if open_prices is None else
+                          open_prices.reindex(close.index).to_frame(ticker))
     bench = close.pct_change().loc[result.returns.index]
     return StrategyRun(strategy, params, {"method": sizing, **(sizing_kw or {})}, result,
                        extract_trades(result), bench, periods, signal)
