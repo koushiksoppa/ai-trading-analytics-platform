@@ -22,7 +22,7 @@ from qtap.analytics import market, risk
 from qtap.backtest import research as bt
 from qtap.backtest.engine import rebalance_dates, run_backtest
 from qtap.backtest.strategies import STRATEGIES
-from qtap.config import BENCHMARK, SECTORS, TRADING_DAYS, UNIVERSE
+from qtap.config import BENCHMARK, INDICES, SECTORS, TRADING_DAYS, UNIVERSE
 from qtap.data.loader import load_panel
 from qtap.data.upload import parse_ohlcv_csv
 from qtap.indicators.technical import add_all_indicators
@@ -89,7 +89,7 @@ def _panel(field: str) -> pd.DataFrame:
 
 def snapshot_tickers() -> list[str]:
     cols = set(_panel("close").columns)
-    return [t for t in UNIVERSE + [BENCHMARK] if t in cols]
+    return [t for t in UNIVERSE + list(INDICES) if t in cols]
 
 
 def list_instruments() -> dict:

@@ -60,8 +60,13 @@ def test_every_strategy_renders(strategy):
 
 
 def test_banknifty_simulation_unavailable_is_explained(monkeypatch):
+    """Configuration without a BANKNIFTY index series: explained, never replaced by NIFTY."""
     from qtap import services
+    from qtap.options import service as opt_service
+    from qtap.options.contracts import ContractRegistry
+    from test_options import TEST_SPECS
     monkeypatch.setattr(services, "list_datasets", lambda: [])
+    monkeypatch.setattr(opt_service, "default_registry", lambda: ContractRegistry(specs=TEST_SPECS))
     at = open_options_page()
     at.radio(key="opt_underlying").set_value("BANKNIFTY").run()
     assert not at.exception

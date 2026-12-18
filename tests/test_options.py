@@ -437,8 +437,29 @@ def test_service_simulated_nifty_backtest_on_snapshot():
     chain = service.make_chain("NIFTY", SIMULATED, start="2025-01-01")
     out = service.run_backtest(chain, OptionsBacktestConfig(strategy="long_call"))
     assert out["stats"]["data_source"] == SIMULATED and out["series"]["equity"]["values"]
+
+
+def test_missing_index_series_is_explained_not_substituted(monkeypatch):
+    """With no BANKNIFTY index series configured, simulation fails with an explanation."""
+    from qtap.options import service
+    specs = ContractRegistry(specs={**TEST_SPECS})            # BANKNIFTY index_symbol is None here
+    monkeypatch.setattr(service, "default_registry", lambda: specs)
     with pytest.raises(OptionDataError, match="no index price series"):
         service.make_chain("BANKNIFTY", SIMULATED)
+
+
+def test_banknifty_simulation_uses_its_own_index_series():
+    from qtap.options import service
+    from qtap.data.loader import load_panel
+    chain = service.make_chain("BANKNIFTY", SIMULATED, start="2025-01-01")
+    ts = chain.timestamps()[-1]
+    bank = load_panel("close")["^NSEBANK"].dropna()
+    nifty = load_panel("close")["^NSEI"].dropna()
+    assert chain.underlying_price(ts) == pytest.approx(bank.loc[ts])
+    assert chain.underlying_price(ts) != pytest.approx(nifty.loc[ts])          # never NIFTY
+    assert chain.data_source == SIMULATED
+    out = service.run_backtest(chain, OptionsBacktestConfig(strategy="long_straddle"))
+    assert out["stats"]["underlying"] == "BANKNIFTY" and out["stats"]["data_source"] == SIMULATED
 
 
 def test_to_jsonable_converts_numpy_arrays():
