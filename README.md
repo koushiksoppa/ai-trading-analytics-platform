@@ -139,28 +139,28 @@ Selected out-of-sample, net-of-cost findings ([full results](docs/RESEARCH_RESUL
 
 ```mermaid
 flowchart LR
-    subgraph UI["Interfaces"]
-        ST["Streamlit dashboard"]
-        API["FastAPI REST API"]
-        AI["AI research assistant<br/>(allowlisted tools)"]
-    end
-    SVC["Service layer<br/>JSON-safe, shared by all interfaces"]
-    subgraph ENG["Deterministic engines"]
-        SIG["Equity rule engine<br/>indicators · conditions · state machine"]
-        OPT["Options engine<br/>pricing · 33 templates · backtester"]
-        BT["Backtest engine<br/>signal-close / next-open · costs"]
-        RES["Comparison · validation · portfolio"]
-        LIB["Strategy library<br/>descriptions · statuses"]
-    end
-    DATA[("Data<br/>NSE daily snapshot · uploads<br/>simulated option chains")]
-    ST --> SVC
-    API --> SVC
-    AI --> SVC
-    SVC --> SIG & OPT & RES & LIB
-    SIG --> BT
-    OPT --> BT
-    BT --> RES
-    SIG & OPT --> DATA
+    streamlit["Streamlit dashboard"]
+    fastapi["FastAPI REST API"]
+    assistant["AI research assistant - allowlisted tools only"]
+    services["Service layer - shared and JSON-safe"]
+    equity["Equity rule engine - indicators, conditions, state machine"]
+    options["Options engine - pricing, 33 templates, backtester"]
+    backtest["Backtest engine - signal-close or next-open fills, costs"]
+    research["Research - comparison, validation, portfolio analytics"]
+    library["Strategy library - descriptions and statuses"]
+    data["Data layer - NSE daily snapshot, uploads, simulated option chains"]
+    streamlit --> services
+    fastapi --> services
+    assistant --> services
+    services --> equity
+    services --> options
+    services --> research
+    services --> library
+    equity --> backtest
+    options --> backtest
+    backtest --> research
+    equity --> data
+    options --> data
 ```
 
 Design principles: **the application calculates, the model explains** · signal timing ≠ fill timing ·
