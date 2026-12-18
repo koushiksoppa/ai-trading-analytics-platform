@@ -203,3 +203,171 @@ def knowledge_search(req: SearchRequest):
 async def knowledge_upload(file: UploadFile = File(...)):
     from qtap.ai.rag import add_document
     return _service(add_document, await file.read(), file.filename or "document.md")
+
+
+# ------------------------------------------------------------------ v4: strategy library and labs
+from typing import Literal  # noqa: E402
+
+from qtap.options.data import OptionDataError  # noqa: E402
+
+
+def _v4(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except (services.ServiceError, OptionDataError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(400, str(exc).strip("'\"")) from exc
+
+
+@app.get("/library", tags=["strategies"], dependencies=secured)
+def library(lab: Literal["equity", "options"] | None = None, category: str | None = None, status: str | None = None,
+            q: str = Query("", max_length=100)):
+    from qtap.strategy_library import search
+    return [e.as_dict() for e in search(q, lab, category, status)]
+
+
+@app.get("/library/{key}", tags=["strategies"], dependencies=secured)
+def library_entry(key: str):
+    from qtap.strategy_library import get
+    try:
+        return get(key).as_dict()
+    except KeyError as exc:
+        raise HTTPException(404, "strategy not in the library") from exc
+
+
+@app.get("/equity/strategies", tags=["equity lab"], dependencies=secured)
+def equity_strategies():
+    return services.equity_strategy_catalog()
+
+
+class EquityBacktestRequest(BaseModel):
+    instrument: str = Field(min_length=1, max_length=60)
+    strategy: str = Field(min_length=1, max_length=40)
+    params: dict = Field(default_factory=dict)
+    timeframe: Literal["daily", "weekly", "monthly"] = "daily"
+    start: str | None = None
+    end: str | None = None
+    sizing: Literal["fixed_fraction", "vol_target"] | None = None
+    sizing_kw: dict = Field(default_factory=dict)
+    initial_capital: float = Field(1_000_000.0, gt=0)
+    commission_bps: float = Field(3.0, ge=0, le=100)
+    slippage_bps: float = Field(5.0, ge=0, le=100)
+    execution: Literal["signal_close", "next_open"] = "signal_close"
+    include_series: bool = False
+
+
+@app.post("/equity/backtest", tags=["equity lab"], dependencies=secured)
+def equity_backtest(req: EquityBacktestRequest):
+    return _v4(services.run_equity_strategy, req.instrument, req.strategy, req.params, req.timeframe, req.start,
+               req.end, req.sizing, req.sizing_kw or None, req.initial_capital, req.commission_bps, req.slippage_bps,
+               req.execution, req.include_series)
+
+
+@app.get("/indices/compare", tags=["equity lab"], dependencies=secured)
+def indices_compare(start: str | None = None, timeframe: Literal["daily", "weekly", "monthly"] = "daily"):
+    return _v4(services.index_comparison, ("^NSEI", "^NSEBANK"), start, None, timeframe)
+
+
+class CompareRequest(BaseModel):
+    specs: list[dict] = Field(min_length=1, max_length=8)
+    capital: float = Field(1_000_000.0, gt=0)
+    common_window: bool = True
+
+
+@app.post("/compare", tags=["research"], dependencies=secured)
+def compare_strategies(req: CompareRequest):
+    return _v4(services.compare_strategies_payload, req.specs, req.capital, req.common_window)
+
+
+class ValidationRequest(BaseModel):
+    instrument: str
+    strategy: str
+    param_grid: dict[str, list] = Field(min_length=1)
+    base_params: dict = Field(default_factory=dict)
+    timeframe: Literal["daily", "weekly", "monthly"] = "daily"
+    objective: Literal["Sharpe", "Sortino", "CAGR", "Calmar"] = "Sharpe"
+    monte_carlo_paths: int = Field(300, ge=50, le=2000)
+
+
+@app.post("/research/validation", tags=["research"], dependencies=secured)
+def research_validation(req: ValidationRequest):
+    return _v4(services.validation_report, req.instrument, req.strategy, req.base_params, req.param_grid,
+               req.timeframe, objective=req.objective, monte_carlo_paths=req.monte_carlo_paths)
+
+
+class PortfolioRequest(BaseModel):
+    instruments: list[str] = Field(min_length=2, max_length=20)
+    method: str = "risk_parity"
+    lookback: int = Field(252, ge=63, le=756)
+    rebalance: Literal["monthly", "quarterly", "weekly"] = "monthly"
+    vol_target: float | None = Field(None, gt=0, le=1)
+    kelly_fraction: float | None = Field(None, gt=0, le=1)
+
+
+@app.post("/portfolio/analytics", tags=["portfolio"], dependencies=secured)
+def portfolio_analytics(req: PortfolioRequest):
+    return _v4(services.portfolio_analytics, req.instruments, req.method, req.lookback, req.rebalance,
+               req.vol_target, req.kelly_fraction)
+
+
+@app.get("/options/strategies", tags=["options lab"], dependencies=secured)
+def options_strategies():
+    from qtap.options.strategies import DEFAULT_PARAMS, STRATEGY_LABELS, requirements
+    return {k: {"name": v, "default_offset_width": DEFAULT_PARAMS[k], "requirements": requirements(k)}
+            for k, v in STRATEGY_LABELS.items()}
+
+
+@app.get("/options/templates", tags=["options lab"], dependencies=secured)
+def options_templates():
+    from qtap.options.templates import catalog
+    return catalog()
+
+
+class OptionsAnalyzeRequest(BaseModel):
+    underlying: Literal["NIFTY", "BANKNIFTY"] = "NIFTY"
+    strategy: str
+    as_of: str | None = None
+    offset: int | None = Field(None, ge=0, le=40)
+    width: int | None = Field(None, ge=0, le=40)
+    lots: int = Field(1, ge=1, le=100)
+    sigma: float | None = Field(None, gt=0, le=3)
+
+
+@app.post("/options/analyze", tags=["options lab"], dependencies=secured)
+def options_analyze(req: OptionsAnalyzeRequest):
+    """Analyse a strategy on the SIMULATED chain (model prices) at ``as_of`` (default: latest date)."""
+    import pandas as pd
+
+    from qtap.options import service as opt
+
+    def run():
+        chain = opt.make_chain(req.underlying, "SIMULATED", start="2020-01-01")
+        ts_index = chain.timestamps()
+        ts = ts_index[ts_index <= pd.Timestamp(req.as_of)][-1] if req.as_of else ts_index[-1]
+        expiry = next(e for e in chain.expiries(ts) if pd.Timestamp(e) > ts.normalize())
+        return opt.strategy_from_chain(chain, ts, expiry, req.strategy, req.offset, req.width, req.lots, req.sigma)
+    return _v4(run)
+
+
+class OptionsBacktestRequest(BaseModel):
+    underlying: Literal["NIFTY", "BANKNIFTY"] = "NIFTY"
+    strategy: str | None = None
+    template: str | None = None
+    start: str | None = "2023-01-01"
+    config: dict = Field(default_factory=dict)
+
+
+@app.post("/options/backtest", tags=["options lab"], dependencies=secured)
+def options_backtest(req: OptionsBacktestRequest):
+    """Backtest on the SIMULATED chain. Results carry data_source = SIMULATED."""
+    from qtap.options import service as opt
+    from qtap.options.backtest import OptionsBacktestConfig
+    from qtap.options.templates import build_config
+
+    def run():
+        if bool(req.strategy) == bool(req.template):
+            raise ValueError("give exactly one of strategy or template")
+        cfg = build_config(req.template, req.config) if req.template else \
+            OptionsBacktestConfig(strategy=req.strategy, **req.config)
+        chain = opt.make_chain(req.underlying, "SIMULATED", start=req.start)
+        return opt.run_backtest(chain, cfg, include_series=False)
+    return _v4(run)
