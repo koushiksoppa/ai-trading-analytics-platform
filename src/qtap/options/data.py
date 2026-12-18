@@ -227,10 +227,13 @@ class SimulatedChain(ChainProvider):
         return None if v is None else float(v)
 
     def expiries(self, ts):
+        """The ``n_expiries`` nearest expiries plus the monthly expiries of the next three
+        months (as NSE lists three monthly contracts), all from the configured calendar."""
         ts = pd.Timestamp(ts)
         if ts not in self._exp_cache:
             exps = self.registry.expiries(self.underlying, ts, ts + pd.Timedelta(days=100))
-            self._exp_cache[ts] = exps[: self.n_expiries]
+            monthly = {e for e in exps if e == self.registry.monthly_expiry(self.underlying, e.year, e.month)}
+            self._exp_cache[ts] = sorted(set(exps[: self.n_expiries]) | set(sorted(monthly)[:3]))
         return self._exp_cache[ts]
 
     def strikes(self, ts, expiry):
