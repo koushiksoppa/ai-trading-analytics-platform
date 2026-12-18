@@ -55,7 +55,8 @@ def metrics_table(metrics: dict[str, dict]) -> pd.DataFrame:
     """Columns = series, rows = metric, formatted for display."""
     order = list(dict.fromkeys(k for m in metrics.values() for k in METRIC_ORDER + list(m) if k in m))
     df = pd.DataFrame(metrics).reindex(order).rename(columns={"buy_and_hold": "Buy & hold"})
-    pct_rows = {"CAGR", "Volatility", "Max Drawdown", "VaR 95% (1d)", "CVaR 95% (1d)", "Hit Rate",
+    pct_rows = {"CAGR", "Volatility", "Max Drawdown", "Hit Rate",
+                *(f"{m} 95% ({h})" for m in ("VaR", "CVaR") for h in ("1d", "1w", "1m", "1 bar")),
                 "Ann. Cost Drag", "win_rate", "avg_win", "avg_loss"}
     out = df.copy().astype(object)
     for idx in df.index:

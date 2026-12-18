@@ -24,7 +24,8 @@ DEFAULT_COMPARISON = pd.DataFrame([
     {"fast_type": "ema", "fast_period": 12, "slow_type": "ema", "slow_period": 26},
 ])
 PCT_KEYS = {"Total Return", "CAGR", "Volatility", "Max Drawdown", "win_rate"}
-SHOWN = ["Total Return", "CAGR", "Volatility", "Sharpe", "Sortino", "Max Drawdown", "Calmar", "win_rate", "n_trades"]
+SHOWN = ["Total Return", "CAGR", "Volatility", "Sharpe", "Sortino", "Max Drawdown", "Calmar", "VaR", "CVaR",
+         "win_rate", "n_trades"]
 NAMES = {"win_rate": "Win rate", "n_trades": "Trades"}
 
 
@@ -38,11 +39,17 @@ def _num(x, d=2):
 
 def _table(metrics: dict[str, dict]) -> pd.DataFrame:
     rows = {}
+    keys = []
     for key in SHOWN:
+        if key in ("VaR", "CVaR"):   # one-bar risk: the label carries the bar, e.g. "VaR 95% (1w)"
+            keys += sorted({k for m in metrics.values() for k in m if k.startswith(f"{key} 95% (")})
+        else:
+            keys.append(key)
+    for key in keys:
         if not any(key in m for m in metrics.values()):
             continue
         rows[NAMES.get(key, key)] = {
-            name: ("-" if m.get(key) is None else _pct(m[key], 2) if key in PCT_KEYS
+            name: ("-" if m.get(key) is None else _pct(m[key], 2) if key in PCT_KEYS or "VaR 95%" in key
                    else f"{int(m[key])}" if key == "n_trades" else _num(m[key]))
             for name, m in metrics.items()}
     return pd.DataFrame(rows).T

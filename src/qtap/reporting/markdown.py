@@ -7,7 +7,8 @@ import pandas as pd
 
 from qtap.config import REPORTS_DIR
 
-PCT_ROWS = {"CAGR", "Volatility", "Max Drawdown", "VaR 95% (1d)", "CVaR 95% (1d)",
+PCT_ROWS = {"CAGR", "Volatility", "Max Drawdown", "VaR 95% (1d)", "CVaR 95% (1d)", "VaR 95% (1w)",
+            "CVaR 95% (1w)", "VaR 95% (1m)", "CVaR 95% (1m)", "VaR 95% (1 bar)", "CVaR 95% (1 bar)",
             "Hit Rate", "Ann. Turnover", "Ann. Cost Drag", "% IC > 0"}
 
 

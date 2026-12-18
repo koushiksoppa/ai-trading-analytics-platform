@@ -245,3 +245,20 @@ def test_dashboard_single_ma_and_comparison():
     assert not at.exception, [e.value for e in at.exception]
     assert not at.error, [e.value for e in at.error]
     assert any("Common window" in c.value for c in at.caption)
+
+
+def test_var_labels_follow_the_bar_length():
+    from qtap.analytics.risk import performance_summary
+    r = pd.Series(np.random.default_rng(4).normal(0, 0.02, 200))
+    assert {"VaR 95% (1d)", "CVaR 95% (1d)"} <= set(performance_summary(r).index)            # daily keys unchanged
+    assert {"VaR 95% (1w)", "CVaR 95% (1w)"} <= set(performance_summary(r, periods=52).index)
+    assert {"VaR 95% (1m)", "CVaR 95% (1m)"} <= set(performance_summary(r, periods=12).index)
+    assert "VaR 95% (1 bar)" in performance_summary(r, periods=100).index
+    assert not any("(1d)" in k for k in performance_summary(r, periods=52).index)
+    weekly = services.run_ma_backtest("ITC.NS", {"kind": "crossover", "fast_period": 5, "slow_period": 20},
+                                      timeframe="weekly")
+    monthly = services.run_ma_comparison("ITC.NS", [{"fast_period": 3, "slow_period": 10}], timeframe="monthly")
+    assert "VaR 95% (1w)" in weekly["metrics"] and "VaR 95% (1w)" in weekly["benchmark"]["metrics"]
+    assert all("VaR 95% (1m)" in m for m in monthly["metrics"].values())
+    daily = services.run_ma_backtest("ITC.NS", {"kind": "crossover", "fast_period": 5, "slow_period": 20})
+    assert "VaR 95% (1d)" in daily["metrics"]
