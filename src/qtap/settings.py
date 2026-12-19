@@ -35,9 +35,11 @@ PROVIDERS = {"openai": "OpenAI", "groq": "Groq"}
 KEY_VARIABLES = {"openai": "OPENAI_API_KEY", "groq": "GROQ_API_KEY"}
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GROQ_MODEL = "openai/gpt-oss-120b"
+DALALOS_BASE_URL = "https://mcp.dalalos.in/v1"
 # settings that may come from Streamlit secrets (root-level keys, any case)
-SECRET_SETTINGS = ("llm_provider", "openai_api_key", "openai_model", "groq_api_key", "groq_model", "groq_base_url")
-CREDENTIAL_SETTINGS = ("openai_api_key", "groq_api_key")
+SECRET_SETTINGS = ("llm_provider", "openai_api_key", "openai_model", "groq_api_key", "groq_model", "groq_base_url",
+                   "dalalos_api_key", "dalalos_base_url")
+CREDENTIAL_SETTINGS = ("openai_api_key", "groq_api_key")  # LLM keys: a hosted one blocks public AI access
 # template text such as "<your-groq-key>" or "replace_me"; long enough not to occur inside a random key
 _PLACEHOLDER_MARKERS = ("<", ">", "your_", "your-", "replace", "changeme", "...", "placeholder")
 
@@ -58,6 +60,13 @@ class Settings(BaseSettings):
     groq_base_url: str = GROQ_BASE_URL
     groq_model: str = GROQ_MODEL
     groq_timeout_seconds: float = 60.0
+
+    # DalalOS fundamentals data (REST). Responses are cached on disk to conserve API credits.
+    dalalos_api_key: SecretStr | None = None
+    dalalos_base_url: str = DALALOS_BASE_URL
+    dalalos_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    dalalos_cache_ttl_hours: float = Field(default=24.0, ge=0)
+    dalalos_cache_dir: Path = APP_DATA_DIR / "dalalos_cache"
 
     # "local" (TF-IDF, offline and reproducible) or "openai" (only with the OpenAI provider)
     rag_embeddings: str = "local"
@@ -80,6 +89,8 @@ class Settings(BaseSettings):
 
     # set by get_settings() when an LLM credential was found in Streamlit secrets (not settable from env)
     _hosted_credentials: bool = PrivateAttr(default=False)
+    # set by get_settings() when the DalalOS key was found in Streamlit secrets (a hosted, shared key)
+    _hosted_dalalos_key: bool = PrivateAttr(default=False)
 
     # ------------------------------------------------------------------ provider selection
     @property
@@ -157,6 +168,30 @@ class Settings(BaseSettings):
         return f"{self.provider_label} · {self.llm_model}"
 
 
+    # ------------------------------------------------------------------ DalalOS
+    def dalalos_api_key_value(self) -> str:
+        """The DalalOS key. Only the fundamentals client should call this; never log it."""
+        return self.dalalos_api_key.get_secret_value().strip() if self.dalalos_api_key else ""
+
+    @property
+    def dalalos_config_error(self) -> str | None:
+        """Why DalalOS cannot be used (never contains the key), or None."""
+        if not self.dalalos_base_url.startswith("https://"):
+            return "DALALOS_BASE_URL must be an https:// URL."
+        key = self.dalalos_api_key_value()
+        if not key:
+            return "DalalOS is not configured: set DALALOS_API_KEY (environment, .env or Streamlit secrets)."
+        if any(c.isspace() or c in "\"'" for c in key) or any(m in key.lower() for m in _PLACEHOLDER_MARKERS):
+            return ("DALALOS_API_KEY does not look like a valid API key. Paste the key itself, without quotes, "
+                    "spaces or placeholder text.")
+        return None
+
+    @property
+    def dalalos_public_access_blocked(self) -> bool:
+        """Fundamentals data stays private until its usage permissions are confirmed."""
+        return self.public_deployment or self._hosted_dalalos_key
+
+
 def _streamlit_secrets() -> dict:
     """LLM settings from Streamlit secrets (root-level keys, any case), or {} if there are none.
 
@@ -191,6 +226,7 @@ def load_settings(secrets: dict | None = None) -> Settings:
         settings = Settings(**({k: getattr(settings, k) for k in settings.model_fields_set} | extra))
     # a credential in Streamlit secrets is a shared hosted key, even if env also has it
     settings._hosted_credentials = any(str(secrets.get(k, "")).strip() for k in CREDENTIAL_SETTINGS)
+    settings._hosted_dalalos_key = bool(str(secrets.get("dalalos_api_key", "")).strip())
     return settings
 
 

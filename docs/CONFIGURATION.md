@@ -12,6 +12,8 @@ secrets, in that order of precedence. See `.env.example`.
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq chat model |
 | `GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Groq's OpenAI-compatible endpoint (must be `https://`) |
 | `RAG_EMBEDDINGS` | `local` | `local` (TF-IDF, offline) or `openai` (OpenAI provider only; Groq falls back to `local`) |
+| `DALALOS_API_KEY` | unset | DalalOS key for company fundamentals (see [FUNDAMENTALS.md](FUNDAMENTALS.md)) |
+| `DALALOS_BASE_URL` / `DALALOS_TIMEOUT_SECONDS` / `DALALOS_CACHE_TTL_HOURS` | `https://mcp.dalalos.in/v1` / `15` / `24` | Endpoint, timeout and response-cache lifetime |
 | `PUBLIC_DEPLOYMENT` | `false` | `true` keeps the AI assistant disabled on an internet-facing deployment |
 | `DATABASE_URL` | `sqlite:///data/app/qtap.db` | Any SQLAlchemy URL |
 | `API_TOKEN` | unset | If set, the API requires an `X-API-Key` header (except `/health`) |
