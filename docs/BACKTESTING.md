@@ -79,9 +79,11 @@ period end. Metrics are annualised with 52 or 12 bars per year. One-bar VaR is l
   percentile of their size.
 * **Limits.** Up to 10,000 paths and 10 million path-steps per run (about 80 MB per array; peak memory for the
   largest run is about 400 MB, measured). The shuffle works through the history in chunks of about 1 million
-  values (8 MB), so its scratch memory does not grow with the history length; because each path shuffles the whole
-  history, it is also limited to 200 million shuffled values per run (for example 2,000 paths on a 100,000-bar
-  history). Every input is part of the cache key, so a different configuration never reuses a result.
+  values, so its scratch memory does not scale with the number of paths. For histories of up to 1 million
+  observations the chunk buffer is about 8 MB (measured peak about 17-24 MB including NumPy's temporary copy); longer
+  histories need at least one full history row of 8 bytes per observation (measured peak about three rows). The
+  output array still scales with paths x horizon. Because each path shuffles the whole history, the shuffle is also limited to 200
+  million shuffled values per run (for example 2,000 paths on a 100,000-bar history). Every input is part of the cache key, so a different configuration never reuses a result.
 
 ## Biases that remain
 

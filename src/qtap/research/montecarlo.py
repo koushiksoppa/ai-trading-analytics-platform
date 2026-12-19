@@ -41,7 +41,7 @@ MIN_RETURNS = 30
 MAX_PATHS = 10_000
 MAX_CELLS = 10_000_000  # n_paths * horizon, about 80 MB per float64 array
 MAX_SHUFFLE_WORK = 200_000_000  # n_paths * passes * history length: elements shuffled, about 6 s
-SHUFFLE_CHUNK_CELLS = 1_000_000  # rows shuffled together, about 8 MB of scratch memory
+SHUFFLE_CHUNK_CELLS = 1_000_000  # values shuffled together: ~8 MB buffer, or one history row if longer
 DISCLAIMER = ("Simulations are hypothetical scenarios based on historical return behavior, not predictions or "
               "guaranteed future outcomes.")
 
@@ -53,8 +53,12 @@ def shuffle_paths(returns, n_paths=1000, horizon=None, seed=0) -> np.ndarray:
     longer than the history concatenates independent permutations, so every return is
     used equally often before any is reused.
 
-    Memory: rows are shuffled in chunks of about ``SHUFFLE_CHUNK_CELLS`` values, so scratch
-    space no longer grows with ``n_paths * history length`` (only the output does). Chunks
+    Memory: rows are shuffled in chunks of ``max(1, SHUFFLE_CHUNK_CELLS // history length)``
+    rows, so scratch space no longer scales with ``n_paths``. The chunk buffer is about
+    ``SHUFFLE_CHUNK_CELLS`` values (8 MB) for histories up to that length and one full
+    history row for longer ones; ``rng.permuted`` adds a temporary copy of the chunk, so
+    the measured peak is roughly two to three buffers. The output still scales with
+    ``n_paths * horizon``. Chunks
     are processed pass by pass and in row order, which consumes the generator exactly as a
     single ``rng.permuted`` over all rows did: results are identical for a given seed.
     Runtime still grows with ``n_paths * passes * history length``, because exact
