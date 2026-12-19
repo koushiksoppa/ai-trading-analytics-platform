@@ -1,5 +1,22 @@
 # Release notes
 
+## v5.0.1 - Monte Carlo shuffle memory fix
+
+### Fixed
+* `research.montecarlo.shuffle_paths` no longer copies the whole history once per path before shuffling. Rows are
+  shuffled in chunks of about 1 million values, so scratch memory no longer scales with the number of paths. For
+  histories of up to 1 million observations the chunk buffer is about 8 MB (measured peak about 17-24 MB, because
+  NumPy's shuffle makes a temporary copy of the chunk). A longer history needs at least one full history row
+  (8 bytes per observation; measured peak about three rows). The output array still scales with paths x horizon
+  (8 bytes per cell).
+  Example: 10,000 paths x 252 bars on the NIFTY history fell from 471 MB to 101 MB peak; a 100,000-bar history,
+  which previously needed several GB, now runs in about 20 MB.
+* Results are **identical** for every seed: chunks are processed in the same order, so the random generator is
+  consumed exactly as before (tested against the v5.0.0 implementation).
+* The shuffle bootstrap is limited to 200 million shuffled values per run (paths x history length per pass), with a
+  message giving the largest allowed number of paths. Bundled data is far below the limit (10,000 paths on the
+  longest daily history is 29 million).
+
 ## v5.0.0 - Monte Carlo Simulation Lab
 
 ### New
