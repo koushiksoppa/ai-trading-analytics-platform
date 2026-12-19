@@ -178,4 +178,5 @@ Design rules:
 | `options/backtest.py`, `templates.py` | Multi-leg, multi-expiry, filters, intraday sessions; research templates |
 | `strategy_library/catalog.py` | Descriptions, categories, statuses; generates `docs/STRATEGIES.md` |
 | `compare.py`, `research/validation.py`, `portfolio/analytics.py` | Comparison, validation, portfolio analytics |
+| `research/montecarlo.py`, `dashboard/monte_carlo_page.py` | Monte Carlo Simulation Lab: block and shuffle bootstrap paths, percentile bands, distributions (v5) |
 | `dashboard/components.py`, `equity_lab.py`, `options_page.py`, `research_pages.py` | Reusable UI components and the new pages |

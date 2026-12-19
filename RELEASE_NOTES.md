@@ -1,5 +1,36 @@
 # Release notes
 
+## v5.0.0 - Monte Carlo Simulation Lab
+
+### New
+* **Monte Carlo Simulation Lab** (new primary dashboard section, after Backtesting & Research).
+  * Pick an instrument, a library strategy (or buy & hold), timeframe and historical window. The strategy's net
+    returns come from the regular backtest engine on the bundled historical data. No returns are synthesised.
+  * **Block bootstrap** (stationary, configurable mean block size) and **random shuffle bootstrap** (permutation
+    without replacement, which removes time-series dependence and is labelled as not equivalent).
+  * 250 to 10,000 paths, 6-month to 10-year horizon, seed for exact reproducibility.
+  * Equity fan chart with 5/25/50/75/95th percentile bands, bold median, starting-capital line and 40 real sample
+    paths; terminal-wealth, max-drawdown and CAGR histograms with median and 5th/95th markers.
+  * KPI cards: paths, probability of loss, median and 5th percentile terminal wealth, median CAGR, median and tail
+    (95th percentile) max drawdown. CSV export of per-path results and the percentile summary.
+  * Visible disclaimer: simulations are hypothetical scenarios based on historical return behavior, not
+    predictions or guaranteed future outcomes.
+* `research.montecarlo` (simulation, separate from the UI) and `services.monte_carlo_lab`.
+
+### Changed
+* `research.validation.monte_carlo_returns` now builds its paths through the new `block_bootstrap_paths` and
+  `path_statistics` helpers. Its output is unchanged for every seed (verified against v4.0.0), and path generation
+  is faster.
+* The lab measures drawdown from the starting capital. `monte_carlo_returns` and the backtest engine keep their
+  existing convention.
+* Navigation: nine primary sections. The navigation test was updated for the new section; no test was removed.
+
+### Known limitations
+* Resampling reuses one history: both methods inherit its regime mix, survivorship bias and any overfitting of the
+  strategy's parameters. Neither method can produce returns that never occurred.
+* The block bootstrap runs in a Python loop: about 5 seconds for 5,000 paths of 5 years of daily bars.
+* No API endpoint for the lab yet (dashboard and service layer only).
+
 ## v4.0.0 - Strategy research platform (release candidate)
 
 ### New

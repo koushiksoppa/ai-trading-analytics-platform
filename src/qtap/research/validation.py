@@ -189,30 +189,58 @@ def bootstrap_trades(trade_returns: pd.Series, n=2000, seed=0) -> dict:
             "measure": "real-world resampling of historical trades (not a forecast)"}
 
 
-def monte_carlo_returns(returns: pd.Series, n_paths=1000, horizon=None, block=20, seed=0, periods=252) -> dict:
-    """Stationary block bootstrap of periodic returns: CAGR, drawdown and terminal-wealth percentiles.
+def block_bootstrap_paths(returns, n_paths=1000, horizon=None, block=20, seed=0) -> np.ndarray:
+    """Stationary block bootstrap: an (n_paths, horizon) array of resampled periodic returns.
 
-    Real-world measure: paths are rearrangements of the historical returns.
+    Each path is built from blocks that start at a random bar and have a geometric
+    length with mean ``block`` (wrapping around the end of the history), so short-run
+    dependence such as volatility clustering is kept inside each block.
     """
     r = pd.Series(returns).dropna().to_numpy(dtype=float)
     if len(r) < 2 * block:
         raise ValueError("not enough returns for the block length")
     horizon = horizon or len(r)
     rng = np.random.default_rng(seed)
-    terminal, cagr, mdd = [], [], []
-    for _ in range(n_paths):
-        idx = []
-        while len(idx) < horizon:
-            s = rng.integers(0, len(r))
-            idx.extend((s + np.arange(rng.geometric(1 / block))) % len(r))
-        path = r[np.array(idx[:horizon])]
-        eq = np.cumprod(1 + path)
-        terminal.append(eq[-1])
-        cagr.append(eq[-1] ** (periods / horizon) - 1)
-        mdd.append((eq / np.maximum.accumulate(eq) - 1).min())
+    out = np.empty((n_paths, horizon))
+    for i in range(n_paths):
+        starts, lengths, total = [], [], 0
+        while total < horizon:  # draw order (start, length) per block keeps runs reproducible by seed
+            starts.append(rng.integers(0, len(r)))
+            lengths.append(rng.geometric(1 / block))
+            total += lengths[-1]
+        lengths = np.array(lengths)
+        offset = np.arange(total) - np.repeat(np.cumsum(lengths) - lengths, lengths)
+        out[i] = r[(np.repeat(starts, lengths) + offset)[:horizon] % len(r)]
+    return out
+
+
+def path_statistics(paths: np.ndarray, periods=252, include_start=False) -> dict:
+    """Terminal wealth (multiple of start), CAGR and max drawdown for each simulated return path.
+
+    ``include_start=True`` counts the starting capital as the first peak, so a path that
+    loses from its first bar shows that loss as drawdown. The default (False) keeps the
+    original ``monte_carlo_returns`` convention, where the running peak starts after bar 1.
+    """
+    eq = np.cumprod(1 + paths, axis=1)
+    terminal = eq[:, -1]
+    peak = np.maximum.accumulate(eq, axis=1)
+    if include_start:
+        peak = np.maximum(peak, 1.0)
+    return {"terminal": terminal, "cagr": terminal ** (periods / paths.shape[1]) - 1,
+            "max_drawdown": np.minimum((eq / peak - 1).min(axis=1), 0.0)}
+
+
+def monte_carlo_returns(returns: pd.Series, n_paths=1000, horizon=None, block=20, seed=0, periods=252) -> dict:
+    """Stationary block bootstrap of periodic returns: CAGR, drawdown and terminal-wealth percentiles.
+
+    Real-world measure: paths are rearrangements of the historical returns.
+    """
+    paths = block_bootstrap_paths(returns, n_paths, horizon, block, seed)
+    stats = path_statistics(paths, periods)
     pct = lambda x: {f"p{p}": float(np.percentile(x, p)) for p in (5, 25, 50, 75, 95)}  # noqa: E731
-    return {"paths": n_paths, "horizon_bars": horizon, "block": block, "terminal_wealth": pct(terminal),
-            "cagr": pct(cagr), "max_drawdown": pct(mdd), "prob_loss": float(np.mean(np.array(terminal) < 1)),
+    return {"paths": n_paths, "horizon_bars": paths.shape[1], "block": block,
+            "terminal_wealth": pct(stats["terminal"]), "cagr": pct(stats["cagr"]),
+            "max_drawdown": pct(stats["max_drawdown"]), "prob_loss": float(np.mean(stats["terminal"] < 1)),
             "measure": "real-world (historical block bootstrap) - not a forecast"}
 
 

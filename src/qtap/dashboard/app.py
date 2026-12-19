@@ -17,7 +17,7 @@ from qtap.ai.agents import AGENTS
 from qtap.ai.llm import LLMError
 from qtap.ai.tools import run_tool
 from qtap.config import BENCHMARK
-from qtap.dashboard import charts, equity_lab, ma_lab, options_page, research_pages
+from qtap.dashboard import charts, equity_lab, ma_lab, monte_carlo_page, options_page, research_pages
 from qtap.settings import get_settings
 
 st.set_page_config(page_title="AI Trading Analytics Platform", page_icon="📈", layout="wide")
@@ -501,6 +501,7 @@ PAGES = {
     "Options Strategy Lab": lambda: options_page.render(DARK),
     "Strategy Comparison": lambda: research_pages.render_compare(DARK),
     "Backtesting & Research": lambda: research_pages.render_research(DARK),
+    "Monte Carlo Simulation Lab": lambda: monte_carlo_page.render(DARK),
     "Risk Analytics": page_risk,
     "Portfolio Analytics": lambda: research_pages.render_portfolio(DARK),
     "AI Research Assistant": page_assistant,
@@ -509,7 +510,7 @@ PAGES = {
     "AI Research Workflow": page_workflow,
     "Datasets & Knowledge": page_data,
 }
-PRIMARY = 8
+PRIMARY = 9
 
 with st.sidebar:
     st.title("AI Trading Analytics")

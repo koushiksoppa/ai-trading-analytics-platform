@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qtap"
-version = "4.0.0"
+version = "5.0.0"
 description = "AI Trading Analytics Platform - quantitative research, statistical testing, backtesting and an agentic AI research assistant"
 authors = [{ name = "Koushik Soppa" }]
 license = "MIT"
