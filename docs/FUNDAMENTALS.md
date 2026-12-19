@@ -1,7 +1,8 @@
 # Company fundamentals (DalalOS)
 
-Status: **phase 1, API foundation.** A tested client for three DalalOS REST endpoints. There is
-no dashboard page, AI agent, valuation or peer comparison yet, and nothing is exposed publicly.
+Status: **phase 2, analytics engine.** Phase 1 is a tested client for three DalalOS REST endpoints;
+phase 2 adds a deterministic analytics layer on top of it (`qtap.fundamentals.analytics`). There
+is no dashboard page, AI agent or peer comparison yet, and nothing is exposed publicly.
 
 ## Configuration
 
@@ -71,6 +72,104 @@ fin.meta.source, fin.meta.stale, fin.meta.as_of, fin.meta.from_cache
   names it. INR crore is never assumed.
 * **Cache:** successful responses only, keyed by path and query parameters (never the key), in
   memory and on disk, with a TTL.
+
+## Analytics engine (phase 2)
+
+`analyze(quarterly=..., annual=..., profile=..., holdings=...)` returns a `FundamentalAnalysis`
+with sections `growth`, `profitability`, `financial_health`, `cash_flow`, `valuation`,
+`shareholding` and `warnings`. Each entry is a `MetricResult`:
+
+| Field | Meaning |
+|---|---|
+| `origin` | `provider_reported` (taken as reported) or `qtap_calculated` |
+| `status` | `ok`, `unavailable`, `not_applicable`, `unresolved` or `not_meaningful`; only `ok` carries a value |
+| `value`, `unit` | the number and its unit (`fraction`, `fraction per year`, `x`, `percent`, `percentage points`, or a currency unit from `definitions`) |
+| `period_end`, `compared_period_end`, `period_label`, `period_months`, `statement_type`, `currency` | what the value refers to |
+| `source`, `as_of`, `stale`, `filed_at` | provenance from DalalOS |
+| `formula`, `source_fields`, `inputs` | how it was computed; `inputs` keep each raw value with its own unit |
+| `explanation`, `notes` | why a metric is not `ok`, and caveats |
+
+### Fields read (verified paths only)
+
+| Key | Path | Verified by |
+|---|---|---|
+| revenue | `income.revenue_from_operations` | DalalOS financials docs example; smoke test |
+| operating profit | `income.operating_income` | smoke test (`latest_period_income`, `ttm`) |
+| EBITDA | `income.ebitda` | docs example; smoke test |
+| net profit | `income.net_income` | docs example; smoke test |
+| net profit to owners | `income.net_income_owners` | docs example; smoke test |
+| EPS | `income.eps` | docs example; smoke test |
+| EBIT | `income.ebit_ex_other_income` | smoke test (`ttm`); used only where a period reports it |
+| total assets, equity, debt | `balance_sheet.total_assets`, `.stockholders_equity`, `.total_debt` | docs example |
+| provider margins | `ratios.ebitda_margin`, `.operating_margin`, `.net_margin` (fractions) | docs example |
+| valuation | profile `market.pe`, `.pb`, `.market_cap`, `.price`, `.bse_reported.*`, `identity.face_value` | smoke test |
+| holdings | shareholding `periods[].*_pct`, `periods[].*_change_pp`, `latest.mf_pct` | smoke test |
+
+### Metrics and formulas
+
+| Metric | Formula | Origin |
+|---|---|---|
+| Revenue, operating profit, net profit, EPS growth: YoY | value / same-length period ending 12 months earlier - 1 (quarterly: same quarter last year) | calculated |
+| ... absolute change (`<key>_change_<comparison>`) | value - earlier value, in the reported unit; reported for every comparison, including losses | calculated |
+| ... QoQ | quarter / immediately preceding quarter - 1 (3-month periods only) | calculated |
+| ... annual | fiscal year / previous fiscal year - 1 | calculated |
+| ... CAGR | (end / start) ^ (1 / years) - 1, years = actual days between period ends / 365.25 | calculated |
+| Operating, EBITDA, net margin | operating_income, ebitda, net_income / revenue_from_operations | calculated |
+| Provider margins | `ratios.*` as reported | provider |
+| Debt-to-equity | total_debt / stockholders_equity (same balance-sheet date; never total liabilities) | calculated |
+| ROE | net_income_owners (fiscal year) / average stockholders_equity at the start and end of that year | calculated |
+| ROCE | ebit_ex_other_income (fiscal year) / average (stockholders_equity + total_debt) at the start and end | calculated |
+| Asset growth, equity growth | balance-sheet value / value 12 months earlier - 1 | calculated |
+| P/E, P/B, market cap, price, BSE-reported ROE and margins | as reported in the profile | provider |
+| Shareholding | latest `_pct` values; QoQ, 1-year and 3-year changes in percentage points; 1-year relative change (fraction) reported separately | provider / calculated |
+| Provider shareholding changes | `periods[].*_change_pp` as reported (comparison period not documented) | provider |
+
+### Comparison and data-quality rules
+
+* Periods are compared only with the same statement type, the same length in months, and the same
+  `flow_basis` / `data_basis` labels when DalalOS provides them. Responses are never merged, so
+  consolidated and standalone (or quarterly and annual) figures are never mixed; a warning is
+  raised when the quarterly and annual responses have different statement types.
+* A missing period or figure is `unavailable`; a value that is not a plain finite number (including
+  NaN, infinity or an integer too large for a float) is `unresolved`. Nothing becomes zero; a reported
+  zero (e.g. zero debt) is kept as a genuine zero.
+* **Percentage growth** is reported only between two positive values. From a zero base, from a loss
+  to a profit, between two losses, or from a profit to a loss it is `not_meaningful`, never a
+  conventional positive or negative percentage. The **absolute change** is reported separately in
+  the reported unit and stays valid for losses. A fall from a positive value to exactly zero is -100 %.
+* **CAGR** needs positive start and end values and a positive elapsed time; an overflowing or
+  infinite result is `not_meaningful`.
+* **Margins** need a positive revenue; zero or negative revenue is `not_meaningful`. A negative
+  margin on positive revenue is a valid result.
+* **ROE / ROCE** need a positive denominator at both the start and the end of the year (equity, or
+  equity + debt); otherwise `not_meaningful`, even if the average would be positive. A loss gives a
+  valid negative return.
+* **Debt-to-equity** needs positive equity and non-negative debt; otherwise `not_meaningful`.
+* Every calculated value passes a finiteness check: a non-finite result becomes `not_meaningful`, and
+  `MetricResult` refuses an `ok` status without a finite value.
+* Units come from `definitions`. Growth requires the field's unit to be defined. Two amounts are
+  combined only when every word of both units is a currency or scale word ("INR", "INR crore",
+  "rupees in lakh"); scales are converted (thousand, lakh, million, crore, billion) only when stated.
+  Anything else (undefined, "INR per share", an unknown word, another currency) is `unresolved`.
+  Percentages stay percentages; percentage-point and relative changes are separate metrics.
+* Mutual-fund holdings (`latest.mf_pct`) are reported on their own and never added to DII.
+* Banks and NBFCs (detected from DalalOS `company_type` / `sector` / `industry` labels, or set with
+  `company_class`): operating, EBITDA and gross margin, debt-to-equity, current ratio, ROCE,
+  interest coverage and free cash flow are `not_applicable`. ROE still applies. An unknown company
+  type is analysed as industrial with a warning.
+
+### Deliberately unresolved
+
+| Metric | Why |
+|---|---|
+| Gross margin | no verified cost-of-goods-sold field |
+| Current ratio | no verified current-assets / current-liabilities fields (`working_capital_ratios` content not documented) |
+| Interest coverage | no verified interest-expense field; the value field of `interest_coverage_history` is not documented |
+| Operating, investing, financing cash flow; OCF / net income; free cash flow | cash-flow field paths and the capex sign convention are not verified. The engine is ready (`CashFlowFields`) and tested with synthetic paths; it never uses investing cash flow as capex |
+| Face value | reported, but its unit is not documented (raw value kept in `inputs`) |
+| Pledged percentage per period | only DalalOS's own `pledged_pct_change_pp` is verified |
+| Mutual-fund holding changes | MF holdings appear only under `latest`, not per period |
+| ROA, provider ROCE, EV/EBITDA, sector benchmarks | not in the DalalOS profile response |
 
 ## Data semantics (official documentation)
 

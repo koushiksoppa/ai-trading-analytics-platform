@@ -35,9 +35,13 @@ def number_or_none(value: Any) -> tuple[float | None, str]:
         return None, "missing"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None, "unresolved"
-    if not math.isfinite(value):
+    try:
+        number = float(value)  # an int too large for a float raises OverflowError
+    except OverflowError:
         return None, "unresolved"
-    return float(value), "ok"
+    if not math.isfinite(number):
+        return None, "unresolved"
+    return number, "ok"
 
 
 def parse_date(value: Any) -> date | None:
