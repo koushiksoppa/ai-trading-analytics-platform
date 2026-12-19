@@ -21,12 +21,13 @@ def texts(at):
                      + list(at.error))
 
 
-def test_navigation_has_the_eight_primary_sections():
+def test_navigation_has_the_nine_primary_sections():
     at = AppTest.from_file(str(APP), default_timeout=300)
     at.run()
     options = at.sidebar.radio[0].options
-    assert options[:8] == ["Market Overview", "Equity Strategy Lab", "Options Strategy Lab", "Strategy Comparison",
-                           "Backtesting & Research", "Risk Analytics", "Portfolio Analytics", "AI Research Assistant"]
+    assert options[:9] == ["Market Overview", "Equity Strategy Lab", "Options Strategy Lab", "Strategy Comparison",
+                           "Backtesting & Research", "Monte Carlo Simulation Lab", "Risk Analytics",
+                           "Portfolio Analytics", "AI Research Assistant"]
 
 
 def test_equity_lab_default_multi_ma_strategy_renders_chart_and_metrics():

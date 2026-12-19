@@ -878,6 +878,66 @@ def validation_report(instrument: str, key: str, base_params: dict | None, param
     })
 
 
+BUY_AND_HOLD = "buy_hold"
+
+
+def monte_carlo_lab(instrument: str, key: str, params: dict | None = None, timeframe="daily", start=None, end=None,
+                    method="block_bootstrap", n_paths=1000, horizon_bars: int | None = None, block=20, seed=0,
+                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, execution="signal_close",
+                    n_samples=40) -> dict:
+    """Monte Carlo Simulation Lab: resample one strategy's historical returns into many equity paths.
+
+    The returns come from the regular backtest pipeline on real snapshot data (or the
+    instrument's own close-to-close returns for ``key="buy_hold"``). Leading flat bars
+    before the strategy's first non-zero return (indicator warm-up) are dropped.
+    """
+    from qtap.backtest.results import compute_metrics
+    from qtap.research import montecarlo as mc
+    from qtap.signals.runner import run_rule_backtest
+
+    bars = load_bars(instrument, timeframe, start, end, min_rows=30)
+    ppy = TIMEFRAMES[timeframe][1]
+    try:
+        if key == BUY_AND_HOLD:
+            rets, name, trades = bars["Close"].pct_change().dropna(), f"Buy & hold {bars.attrs['instrument']}", None
+        else:
+            res, _ = run_rule_backtest(bars, key, params, instrument=bars.attrs["instrument"],
+                                       capital=initial_capital, commission_bps=commission_bps,
+                                       slippage_bps=slippage_bps, execution=execution, periods=ppy,
+                                       timeframe=timeframe, data_source=EQUITY_DATA_SOURCE)
+            rets, name, trades = res.returns.dropna(), res.name, res.trades
+        active = np.flatnonzero(rets.to_numpy() != 0)
+        if not len(active):
+            raise ValueError("the strategy never held a position in this period, so there are no returns to "
+                             "resample - choose another strategy, parameters or a longer period")
+        rets = rets.iloc[active[0]:]
+        metrics = compute_metrics(rets, trades, ppy)  # on exactly the returns that are resampled
+        horizon = int(horizon_bars or len(rets))
+        sim = mc.simulate(rets, method, n_paths, horizon, block, seed, ppy, initial_capital, n_samples)
+    except (ValueError, KeyError) as exc:
+        raise ServiceError(str(exc).strip("'\"")) from exc
+    return to_jsonable({
+        "instrument": bars.attrs["instrument"], "strategy": key, "strategy_name": name, "timeframe": timeframe,
+        "periods_per_year": ppy, "data_source": EQUITY_DATA_SOURCE,
+        "execution": None if key == BUY_AND_HOLD else EXECUTION_TEXT.get(execution),
+        "history": {"start": rets.index[0].date().isoformat(), "end": rets.index[-1].date().isoformat(),
+                    "returns": int(len(rets)), "metrics": metrics},
+        "config": {"method": method, "method_name": mc.METHODS[method], "n_paths": sim.n_paths,
+                   "horizon_bars": sim.horizon, "horizon_years": sim.horizon / ppy, "block": sim.block,
+                   "seed": sim.seed, "initial_capital": sim.initial_capital},
+        "kpis": sim.kpis,
+        "fan": {"step": list(range(sim.horizon + 1)),
+                "percentiles": {f"p{p}": v for p, v in sim.percentiles.items()},
+                "samples": sim.sample_paths, "sample_ranks": sim.sample_ranks},
+        "distributions": {"terminal_wealth": sim.terminal * sim.initial_capital, "cagr": sim.cagr,
+                          "max_drawdown": sim.max_drawdown},
+        "summary": sim.distribution_percentiles().to_dict(),
+        "notes": sim.notes,
+        "measure": "real-world resampling of historical strategy returns - not a forecast",
+        "disclaimer": mc.DISCLAIMER,
+    })
+
+
 def portfolio_analytics(instruments: list[str], method="risk_parity", lookback=252, rebalance="monthly",
                         vol_target: float | None = None, kelly_fraction: float | None = None, start=None, end=None,
                         commission_bps=3.0, slippage_bps=5.0) -> dict:

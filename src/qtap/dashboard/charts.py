@@ -321,3 +321,91 @@ def drawdowns(series: dict, title="Drawdown", dark=False):
         fig.add_trace(go.Scatter(x=pts["dates"], y=pts["values"], name=name, mode="lines",
                                  line=dict(width=1.6, color=colour(slot, dark)), hovertemplate="%{y:.1%}"))
     return _layout(fig, title, None, 280, percent=True)
+
+
+# ------------------------------------------------------------------ monte carlo lab
+def _money(v: float) -> str:
+    return f"{v:,.0f}"
+
+
+def monte_carlo_fan(fan: dict, periods: int, initial_capital: float, dark=False, title=None):
+    """Equity fan: representative paths, shaded 5-95 / 25-75 bands, percentile lines and a bold median."""
+    x = np.asarray(fan["step"], dtype=float) / periods
+    pct = {k: np.asarray(v, dtype=float) for k, v in fan["percentiles"].items()}
+    main, grey = colour(0, dark), NEUTRAL[int(dark)]
+    fig = go.Figure()
+    for i, path in enumerate(fan.get("samples") or []):
+        fig.add_trace(go.Scatter(x=x, y=path, mode="lines", line=dict(width=0.8, color=_alpha(grey, 0.35)),
+                                 name="Sample paths", legendgroup="samples", showlegend=i == 0, hoverinfo="skip"))
+    bands = (("p5", "p95", 0.13, "5th-95th percentile"), ("p25", "p75", 0.28, "25th-75th percentile"))
+    for lo, hi, a, label in bands:
+        fig.add_trace(go.Scatter(x=x, y=pct[hi], mode="lines", line=dict(width=0), showlegend=False,
+                                 hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=x, y=pct[lo], mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=_alpha(main, a), name=label, hoverinfo="skip"))
+    lines_spec = (("p95", "95th percentile", dict(width=1.2, dash="dot")),
+                  ("p75", "75th percentile", dict(width=1.2)),
+                  ("p50", "Median", dict(width=3.2)),
+                  ("p25", "25th percentile", dict(width=1.2)),
+                  ("p5", "5th percentile", dict(width=1.2, dash="dot")))
+    for key, label, style in lines_spec:
+        fig.add_trace(go.Scatter(x=x, y=pct[key], mode="lines", name=label, line=dict(color=main, **style),
+                                 showlegend=key == "p50", hovertemplate=f"{label}: %{{y:,.0f}}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[x[0], x[-1]], y=[initial_capital] * 2, mode="lines", hoverinfo="skip",
+                             name=f"Starting capital {_money(initial_capital)}",
+                             line=dict(width=1.4, dash="dash", color=grey)))
+    for key, label in (("p95", "P95"), ("p50", "Median"), ("p5", "P5")):
+        fig.add_annotation(x=x[-1], y=pct[key][-1], text=f"{label} {_money(pct[key][-1])}", showarrow=False,
+                           xanchor="left", xshift=6, font=dict(size=12, color=main))
+    fig = _layout(fig, title, "Portfolio value", 540)
+    fig.update_xaxes(title="Years from start", hoverformat=".2f", ticksuffix="y", range=[0, x[-1]])
+    fig.update_yaxes(tickformat=",.0f")
+    fig.update_layout(margin=dict(r=120, t=110))  # room for a legend that wraps onto three rows on phones
+    return fig
+
+
+def _histogram_bars(values, bins=50):
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v)]
+    m = float(np.median(v))
+    if np.ptp(v) <= 1e-9 * max(1.0, abs(m)):  # e.g. full-length shuffle: every path ends at the same wealth
+        half = max(abs(m) * 0.01, 1e-4)
+        counts, edges = np.histogram(v, bins=1, range=(m - half, m + half))
+    else:
+        counts, edges = np.histogram(v, bins=bins)
+    return counts, edges
+
+
+def distribution_histogram(values, title: str, x_title: str, dark=False, percent=False, reference=None,
+                           reference_label=None, slot=0, height=340):
+    """Histogram with median and 5th/95th percentile markers; bins beyond ``reference`` in a second colour."""
+    v = np.asarray(values, dtype=float)
+    counts, edges = _histogram_bars(v)
+    mids, widths = (edges[:-1] + edges[1:]) / 2, np.diff(edges)
+    base, alt = colour(slot, dark), colour(1, dark)
+    colours = [alt if reference is not None and m < reference else base for m in mids]
+    share = counts / max(counts.sum(), 1)
+    xfmt = ".1%" if percent else ",.0f"
+    fig = go.Figure(go.Bar(x=mids, y=counts, width=widths * 0.92, marker=dict(color=colours, line=dict(width=0)),
+                           customdata=np.c_[edges[:-1], edges[1:], share], name=title,
+                           hovertemplate=(f"%{{customdata[0]:{xfmt}}} to %{{customdata[1]:{xfmt}}}<br>"
+                                          "%{y} paths (%{customdata[2]:.1%})<extra></extra>")))
+    grey = NEUTRAL[int(dark)]
+    p5, p50, p95 = np.percentile(v, [5, 50, 95])
+    fmt = (lambda a: f"{a:.1%}") if percent else _money
+    markers = [(p50, f"Median {fmt(p50)}", "solid", 2), (p5, f"P5 {fmt(p5)}", "dot", 1.4),
+               (p95, f"P95 {fmt(p95)}", "dot", 1.4)]
+    for i, (xv, label, dash, w) in enumerate(markers):
+        fig.add_vline(x=xv, line=dict(width=w, dash=dash, color=grey))
+        # median label one row above the tail labels so they do not overlap on narrow distributions
+        fig.add_annotation(x=xv, y=1, yref="paper", yanchor="bottom", text=label, showarrow=False,
+                           font=dict(size=11), yshift=18 if i == 0 else 2)
+    if reference is not None:
+        fig.add_vline(x=reference, line=dict(width=1.4, dash="dash", color=alt))
+        if reference_label:
+            fig.add_annotation(x=reference, y=0.97, yref="paper", text=reference_label, showarrow=False,
+                               xanchor="right", yanchor="top", xshift=-4, font=dict(size=11, color=alt))
+    fig = _layout(fig, title, "Paths", height)
+    fig.update_xaxes(title=x_title, tickformat=".0%" if percent else ",.0f")
+    fig.update_layout(hovermode="closest", showlegend=False, margin=dict(t=96))
+    return fig
