@@ -16,6 +16,10 @@ def isolated_app_env(tmp_path_factory):
     os.environ.update({
         "DATABASE_URL": f"sqlite:///{(root / 'test.db').as_posix()}",
         "OPENAI_API_KEY": "",
+        "GROQ_API_KEY": "",
+        "LLM_PROVIDER": "openai",
+        "PUBLIC_DEPLOYMENT": "false",
+        "QTAP_STREAMLIT_SECRETS": "off",  # a developer's .streamlit/secrets.toml must not reach tests
         "UPLOAD_DIR": str(root / "uploads"),
         "KNOWLEDGE_UPLOAD_DIR": str(root / "knowledge"),
         "RAG_EMBEDDINGS": "local",

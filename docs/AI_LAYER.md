@@ -13,7 +13,8 @@ Moved from the README in v4. Design notes are also in [ARCHITECTURE.md](ARCHITEC
    markdown report). It needs **no API key**. With a key, the reporting agent adds an executive
    summary written only from a findings digest, and that summary is grounding-checked.
 2. **Research assistant** (dashboard chat, `POST /assistant/ask`, `python -m qtap ask "..."`).
-   OpenAI tool calling restricted to the tools of the agents routed for the question.
+   Tool calling (OpenAI or Groq, selected by `LLM_PROVIDER`) restricted to the tools of the agents
+   routed for the question.
 
 **Guard rails** (all enforced in code and covered by tests):
 
@@ -31,8 +32,11 @@ Moved from the README in v4. Design notes are also in [ARCHITECTURE.md](ARCHITEC
   percentages) against tool outputs and flags the rest.
 * RAG retrieval is reference material (definitions, methodology, past studies). The prompt
   forbids using it in place of a fresh computation.
-* No hardcoded keys: `OPENAI_API_KEY` is read from the environment or `.env` as a `SecretStr`
-  and is never logged, stored or returned.
+* No hardcoded keys: `OPENAI_API_KEY` / `GROQ_API_KEY` are read from the environment, `.env` or
+  Streamlit secrets as a `SecretStr` and are never logged, stored or returned. The selected
+  provider and model are recorded in each run's trace.
+* AI access is disabled on public deployments (keys in Streamlit secrets, or `PUBLIC_DEPLOYMENT=true`)
+  until usage controls exist. See [CONFIGURATION.md](CONFIGURATION.md#llm-providers).
 
 ## Example: what the research workflow finds
 

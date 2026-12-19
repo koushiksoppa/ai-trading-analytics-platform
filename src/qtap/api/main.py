@@ -69,7 +69,8 @@ def _service(fn, *args, **kwargs):
 def health():
     settings = get_settings()
     return {"status": "ok", "version": __version__, "llm_configured": settings.llm_configured,
-            "model": settings.openai_model if settings.llm_configured else None,
+            "llm_provider": settings.provider if settings.llm_configured else None,
+            "model": settings.llm_model if settings.llm_configured else None,
             "database": settings.database_url.split(":", 1)[0], "order_execution": "disabled"}
 
 

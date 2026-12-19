@@ -57,7 +57,7 @@ modelling, and a price forecast would invite unsupported profit claims.
  - backtest.*                         orchestrator     (DATABASE_URL)
  - research.pairs ...   - rag.py     FAISS retrieval
                         - grounding.py number check
-                        - llm.py     OpenAI client (env key only)
+                        - llm.py     OpenAI SDK client: OpenAI or Groq
 ```
 
 Key decisions:

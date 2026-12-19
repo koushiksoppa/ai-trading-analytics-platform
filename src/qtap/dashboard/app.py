@@ -355,15 +355,15 @@ def _flag_icon(sev):
 def page_workflow():
     st.header("AI research workflow")
     st.write("Runs the five agents in sequence (market, quant, backtest, risk, reporting) through validated "
-             "tools. Every number in the report is computed by Python. With an OpenAI key, the reporting agent "
-             "adds an executive summary whose numbers are checked against the tool outputs.")
+             "tools. Every number in the report is computed by Python. With an LLM provider configured, the "
+             "reporting agent adds an executive summary whose numbers are checked against the tool outputs.")
     c1, c2 = st.columns([2, 1])
     with c1:
         inst = instrument_picker(key="wf_inst")
     with c2:
         narrative = st.toggle("AI narrative", value=get_settings().llm_configured,
                               disabled=not get_settings().llm_configured,
-                              help="Needs OPENAI_API_KEY" if not get_settings().llm_configured else None)
+                              help=get_settings().llm_status if not get_settings().llm_configured else None)
     if st.button("Run research workflow", type="primary"):
         with st.spinner("Agents working..."):
             st.session_state["wf"] = orchestrator.run_research_workflow(inst, narrative=narrative)
@@ -391,8 +391,8 @@ def page_assistant():
     st.header("Research assistant")
     settings = get_settings()
     if not settings.llm_configured:
-        st.info("The conversational assistant needs `OPENAI_API_KEY` (environment or `.env`). Every other page, "
-                "including the deterministic research workflow, works without it.")
+        st.info(f"{settings.llm_status} Every other page, including the deterministic research workflow, works "
+                "without it.")
     agent_keys = st.multiselect("Agents (empty = automatic routing)", list(AGENTS),
                                 format_func=lambda k: AGENTS[k].title)
     history = st.session_state.setdefault("chat", [])
@@ -518,7 +518,10 @@ with st.sidebar:
                     captions=[""] * (PRIMARY - 1) + ["More tools below"] + [""] * (len(PAGES) - PRIMARY))
     st.divider()
     s = get_settings()
-    st.caption(f"LLM: {'✅ ' + s.openai_model if s.llm_configured else '⚪ not configured'}")
+    llm_state = "✅ " + s.llm_status if s.llm_configured else (
+        "🔒 disabled on public deployment" if s.ai_public_access_blocked and not s.llm_config_error
+        else "⚪ not configured")
+    st.caption(f"LLM: {llm_state}")
     st.caption("Research on historical data. Not investment advice. No order execution.")
 
 PAGES[page]()

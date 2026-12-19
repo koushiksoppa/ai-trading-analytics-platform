@@ -29,7 +29,7 @@ python -m qtap --help                     # CLI
 
 | Component | How to enable | Without it |
 |---|---|---|
-| OpenAI assistant and AI summaries | `OPENAI_API_KEY` in `.env` | Everything else works; the deterministic research workflow still produces reports |
+| AI assistant and AI summaries | `OPENAI_API_KEY`, or `LLM_PROVIDER=groq` with `GROQ_API_KEY`, in `.env` ([CONFIGURATION.md](CONFIGURATION.md#llm-providers)); disabled on public deployments | Everything else works; the deterministic research workflow still produces reports |
 | PostgreSQL | `DATABASE_URL=postgresql+psycopg://...` and `pip install -e .[postgres]` | SQLite in `data/app/` |
 | Fresh market data | `python -m qtap download` / `python -m qtap add-index ^NSEBANK` (internet) | The bundled snapshot is used |
 | Historical option chains | Upload a CSV in the Options Strategy Lab | NIFTY and BANKNIFTY simulated chains |

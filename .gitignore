@@ -14,6 +14,9 @@ venv/
 
 # Environment Variables
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
 
 # Logs
 *.log

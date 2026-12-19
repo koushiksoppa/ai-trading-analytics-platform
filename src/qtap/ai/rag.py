@@ -160,7 +160,8 @@ def get_knowledge_base(rebuild=False) -> KnowledgeBase:
         from qtap.settings import get_settings
         settings = get_settings()
         embedder = None
-        if settings.rag_embeddings == "openai" and settings.llm_configured:
+        # OpenAI embeddings need the OpenAI provider; Groq has no embeddings endpoint, so it uses local TF-IDF
+        if settings.rag_embeddings == "openai" and settings.provider == "openai" and settings.llm_configured:
             from qtap.ai.llm import build_client
             embedder = OpenAIEmbedder(build_client(settings), settings.openai_embedding_model)
         _KB = KnowledgeBase.from_paths(default_sources([settings.knowledge_upload_dir]), embedder)

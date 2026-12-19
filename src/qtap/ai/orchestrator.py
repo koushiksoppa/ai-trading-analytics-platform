@@ -237,7 +237,7 @@ def _narrative(findings: dict, trace: ExecutionTrace, client) -> dict:
     with Timer() as t:
         try:
             resp = client.chat.completions.create(
-                model=settings.openai_model, temperature=0.2,
+                model=settings.llm_model, temperature=0.2,
                 messages=[{"role": "system", "content": NARRATIVE_PROMPT},
                           {"role": "user", "content": json.dumps(findings, default=str)}])
             text = (resp.choices[0].message.content or "").strip()
@@ -247,8 +247,9 @@ def _narrative(findings: dict, trace: ExecutionTrace, client) -> dict:
             return {"text": None, "error": describe_error(exc)}
     grounding = check_grounding(text, [findings])
     trace.add(TraceStep(kind="llm", name="narrative", agent="reporting", duration_ms=round(t.ms, 1),
-                        summary=f"{len(text)} chars; grounded={grounding['grounded']}"))
-    return {"text": text, "grounding": grounding, "model": settings.openai_model}
+                        summary=f"{settings.provider_label} {settings.llm_model}: {len(text)} chars; "
+                                f"grounded={grounding['grounded']}"))
+    return {"text": text, "grounding": grounding, "model": settings.llm_model, "provider": settings.provider}
 
 
 def _findings_digest(instrument: str, out: dict, flags: list[dict]) -> dict:
@@ -319,7 +320,7 @@ def run_research_workflow(instrument: str, benchmark: str = BENCHMARK, narrative
         except LLMError as exc:
             story = {"text": None, "error": str(exc)}
     elif narrative:
-        trace.note("narrative skipped: no OPENAI_API_KEY configured", agent="reporting")
+        trace.note(f"narrative skipped: {settings.llm_status}", agent="reporting")
 
     report = build_report(findings["instrument"], out, flags, trace, story)
     trace.add(TraceStep(kind="note", name="build_report", agent="reporting", summary=f"{len(report)} chars"))
@@ -385,6 +386,7 @@ def ask(question: str, history=None, client: Any | None = None, agent_keys: list
         raise LLMError(f"unknown agents {sorted(unknown)}")
     allowed = agent_registry.tools_for(keys)
     trace = ExecutionTrace(mode="assistant", request=question)
+    trace.note(f"model: {settings.provider_label} {settings.llm_model}")
     trace.note("agents routed: " + ", ".join(agent_registry.AGENTS[k].title for k in keys))
 
     messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}, *_trim_history(history),
@@ -394,7 +396,7 @@ def ask(question: str, history=None, client: Any | None = None, agent_keys: list
     for _ in range(settings.max_tool_rounds):
         with Timer() as t:
             try:
-                resp = client.chat.completions.create(model=settings.openai_model, messages=messages,
+                resp = client.chat.completions.create(model=settings.llm_model, messages=messages,
                                                       tools=tool_schemas(allowed), tool_choice="auto",
                                                       temperature=0.1)
                 msg = resp.choices[0].message
@@ -404,7 +406,7 @@ def ask(question: str, history=None, client: Any | None = None, agent_keys: list
             except Exception as exc:  # noqa: BLE001
                 trace.add(TraceStep(kind="llm", name="chat", status="error", error=describe_error(exc)))
                 if persist:
-                    _save_run(trace, "failed", describe_error(exc), settings.openai_model)
+                    _save_run(trace, "failed", describe_error(exc), settings.llm_model)
                 raise LLMError(describe_error(exc)) from exc
         calls = getattr(msg, "tool_calls", None) or []
         trace.add(TraceStep(kind="llm", name="chat", duration_ms=round(t.ms, 1),
@@ -417,8 +419,9 @@ def ask(question: str, history=None, client: Any | None = None, agent_keys: list
             grounding = check_grounding(answer, trace.tool_outputs())
             status = "awaiting_approval" if approvals else "completed"
             if persist:
-                _save_run(trace, status, answer, settings.openai_model)
+                _save_run(trace, status, answer, settings.llm_model)
             return {"run_id": trace.run_id, "status": status, "answer": answer, "agents": keys,
+                    "provider": settings.provider, "model": settings.llm_model,
                     "tools_used": [s.name for s in trace.steps if s.kind == "tool" and s.status == "ok"],
                     "grounding": grounding, "approvals": approvals, "disclaimer": DISCLAIMER,
                     "trace": trace.to_dict(include_outputs=False)}
@@ -439,7 +442,7 @@ def ask(question: str, history=None, client: Any | None = None, agent_keys: list
 
     trace.add(TraceStep(kind="note", name="limit", status="error", error="tool round limit reached"))
     if persist:
-        _save_run(trace, "failed", None, settings.openai_model)
+        _save_run(trace, "failed", None, settings.llm_model)
     raise LLMError("The assistant needed too many steps. Try a narrower question.")
 
 
