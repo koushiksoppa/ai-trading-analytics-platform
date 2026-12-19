@@ -1,8 +1,9 @@
 # Company fundamentals (DalalOS)
 
-Status: **phase 2, analytics engine.** Phase 1 is a tested client for three DalalOS REST endpoints;
-phase 2 adds a deterministic analytics layer on top of it (`qtap.fundamentals.analytics`). There
-is no dashboard page, AI agent or peer comparison yet, and nothing is exposed publicly.
+Status: **phases 1-5.** A tested DalalOS client (profile, financials, shareholding, corporate actions,
+dividends, peers), a deterministic analytics layer (`qtap.fundamentals.analytics`, `events`), the private
+*Fundamental Analysis* dashboard page, and a grounded AI research note (`qtap.fundamentals.research`).
+Nothing is exposed publicly, exported or redistributed.
 
 ## Configuration
 
@@ -72,6 +73,126 @@ fin.meta.source, fin.meta.stale, fin.meta.as_of, fin.meta.from_cache
   names it. INR crore is never assumed.
 * **Cache:** successful responses only, keyed by path and query parameters (never the key), in
   memory and on disk, with a TTL.
+
+## Company search (full DalalOS universe)
+
+Fundamental Analysis is not limited to the 32-stock backtesting universe: the page searches every company
+DalalOS covers (NSE- and BSE-listed) with `GET /search?q=&limit=` (`DalalOSClient.search_companies`,
+`services.search_fundamental_companies`). The backtesting universe (`UNIVERSE`, `snapshot_tickers()`), Market
+Overview, the strategy labs, backtests, options and Monte Carlo data are unchanged.
+
+* **Query:** company name, NSE symbol, BSE code or ISIN (OpenAPI). 2 to 100 characters; `limit` 10, 20 or 50 on the
+  page (the client accepts 1-50: REST documents the default 10, the tool reference caps it at 50).
+* **Results** (tool reference fields): `isin`, `company_id`, `name`, `nse_symbol`, `bse_code`, `sector`,
+  `industry`, `company_type`. The envelope's `data` may be the list itself or an object holding one list of company
+  rows; any other shape is reported as unrecognised and no row is guessed. `reason_code: typo_suggestion` is shown
+  as "no exact match".
+* **Requests:** one search per submitted query (never on typing, reruns or other widget changes), cached like the
+  other routes; nothing is preloaded or bulk-fetched.
+* **Selection:** results are listed with name, NSE symbol, BSE code, ISIN, sector, industry, type and listing (NSE
+  and BSE / NSE only / BSE only). Duplicate names are flagged and each option shows its codes. Data requests use the
+  selected company's **ISIN**, else its NSE symbol, else its BSE code (all accepted by the stock routes), so BSE-only
+  companies work.
+* **Coverage** (`services.fundamentals_coverage`, from the loaded responses only): Company found; Financials
+  available / unavailable (no filed statements); Recent filing / **No recent filing** (latest period more than 12
+  months before the data's as-of date); Shareholding available / unavailable; Corporate actions available /
+  unavailable / not loaded.
+* **Envelope fix:** the OpenAPI document describes `data` as an object *or array*; the envelope check, which had
+  accepted objects only, now accepts both (strings and missing data are still rejected).
+
+## Corporate actions, dividends and peers (phase 4)
+
+Client methods (each one GET, cached like the others, typed errors, key never logged):
+
+| Method | Route | Parameters (validated before sending) |
+|---|---|---|
+| `corporate_actions(symbol, years=None, from_date=None, to_date=None, types=None)` | `/stocks/{q}/corporate-actions` | `years` 1-10 (DalalOS default 5) **or** a `from`/`to` ISO range of at most 10 years, never both; `types` from dividend, bonus, split, consolidation, rights, buyback, demerger, spinoff, merger, distribution, other |
+| `dividends(symbol, years=None, from_date=None, to_date=None)` | `/stocks/{q}/dividends` | as above, without `types` |
+| `peers(symbol, limit=8)` | `/stocks/{q}/peers` | `limit` 1-15 (REST documents the default 8; the tool reference caps it at 15) |
+
+**Bounds reconciled (audit, 2026-12-19).** The REST OpenAPI document states `years` 1..10 (default 5) and ranges of
+at most 10 years for both corporate actions and dividends. The DalalOS MCP *tool* reference lists 1..20 for corporate
+actions and 1..15 for dividends; those are a different interface. QTAP calls the REST routes and validates against
+the REST bounds, so a value the REST API may reject (`invalid_argument`) is never sent. Plan clipping still applies
+(Free 3 years, Plus 5, Pro and above 10 per the OpenAPI document).
+
+Parameters, envelope, status codes and credit costs (1 credit per call, 0 with no data or an unknown company)
+come from the OpenAPI document (`https://mcp.dalalos.in/v1/openapi.json`, v0.1.0-beta); it leaves `data`
+untyped, so the row fields come from the DalalOS tool reference (`dalalos.in/tools`):
+
+* Corporate actions `actions[]`: `event_type`, `sub_type`, `ex_date`, `record_date`, `payment_date`, `ratio_text`,
+  `amount`, `raw_purpose`, `source_url`, `source_url_reason`. Ratios, amounts and purposes are shown exactly as
+  reported; no split factor, adjusted price or dividend meaning is derived.
+* Dividends `dividends[]`: `ex_date`, `type`, `amount` (rupees per share), `record_date`, `payment_date`; a
+  dividend declared only as % of face value is `amount_unavailable`. `annual_totals[]`: `fy`, `total`, `count`;
+  plus `trailing_12m_dividend`. `dividend_yield` and `payout_ratio` are kept raw and not shown: the docs give the
+  yield as a fraction in one place and a percentage in another, and QTAP derives no yield.
+* Peers `peers[]`: `market_cap`, `price` (rupees), `pe`, `pb`, `revenue_ttm`, `net_income_ttm` (rupees),
+  `net_margin`, `roe`, `roa`, `roce` (fractions), `debt_to_equity`, `is_query`, `ttm_basis`, `null_reasons`,
+  `null_reason_texts`; `peer_medians`, `grain`, `grain_value`, `grain_widened`, `size_banded`, `peer_count`.
+  Identity keys (`name`, `nse_symbol`, `isin`) follow the DalalOS convention of the other stock routes.
+* Peer comparison (`events.compare_peers`): TTM-based figures (revenue, net income, net margin, P/E, ROE, ROA,
+  ROCE) of a peer are shown only when its `ttm_basis` equals the query company's; otherwise they read "Not
+  comparable". A null figure keeps DalalOS's own reason. `/relevant-peers` is not used (not confirmed in
+  production).
+* Only the first page is loaded; a `next_cursor` is reported as "more rows exist".
+
+## AI research note (phase 5)
+
+`research.build_digest(result)` turns the loaded data into a deterministic JSON digest: company identity,
+statement basis and periods, the latest result of every metric (value, unit, period, origin and basis only when
+`ok`; otherwise status and reason), corporate actions and dividends as reported, the peer comparison with its
+withheld reasons, sources and freshness, and the sections that were not loaded. `research.generate_report`
+sends it to the configured provider (Groq `openai/gpt-oss-120b` by default) through the existing client factory,
+**with no tools**, under a prompt that requires ten sections, period citations, provider-vs-QTAP attribution and
+no recommendations, targets or forecasts. The answer is checked with the existing grounding check (numbers not
+in the digest are listed), for missing sections and for recommendation or target language, and the run is
+recorded in the existing trace store. No DalalOS request is made. **Price-derived figures** (price, market capitalisation, P/E, P/B, for the company and its peers) are left out of the digest, so exchange-derived data never reaches the external AI provider; filing-based figures (statements, BSE-reported ratios, shareholding, corporate actions, dividends) are included. The recommendation check flags buy/sell/hold and rating language, price targets and fair values, upside/downside and expected-return statements, and certainty words. Without a configured LLM, or on a public
+deployment, the tab shows a setup message and the rest of the page is unaffected.
+
+## Dashboard page (phase 3)
+
+*Fundamental Analysis* is listed under the further tools in the sidebar
+(`src/qtap/dashboard/fundamentals_page.py`).
+
+* **Access.** With `PUBLIC_DEPLOYMENT=true`, or a DalalOS key in Streamlit secrets, the page shows
+  only a "private and local only" notice and loads nothing. Without a key it shows setup
+  instructions. There is no override.
+* **Requests.** Data is fetched only when *Load Fundamental Analysis* is pressed: at most three GET
+  requests (profile, financials, shareholding with 13 quarters for three-year changes). Reruns and
+  widget changes use the session copy; repeated loads are answered by the client's response cache
+  ("served from QTAP cache (no credits)"). After a 401, 402 or 403 no further request is sent.
+* **Selection.** The NSE equity universe (normalised: `TCS.NS` -> `TCS`, `M&M`, `BAJAJ-AUTO`) or a
+  typed symbol; indices and uploaded datasets are refused before any request. Period (quarterly,
+  half-yearly, annual), statement basis (auto, consolidated, standalone) and history (4-20 periods).
+* **Tabs.** Overview, Valuation, Financial statements, Growth & profitability, Financial health,
+  Shareholding, Sources & freshness. 📄 marks values reported by DalalOS and 🧮 values calculated by
+  QTAP; any non-`ok` metric shows its status (Unavailable, Unresolved, Not applicable, Not
+  meaningful), never a number.
+* **Units.** Statement tables show the unit of every row from `definitions` and the currency. An
+  optional toggle shows amounts in INR crore; only rows whose unit converts exactly are converted
+  and they are labelled "INR crore (converted)". Market capitalisation is shown in INR crore
+  (converted) with the exact reported value in its tooltip. Missing figures read "Unavailable".
+* **Shareholding.** One table of the latest holding per category with QoQ, 1-year and 3-year
+  percentage-point changes and the separate 1-year relative change; mutual funds and pledges are
+  their own rows and are never added to DII.
+* **Freshness.** Each section shows source, as-of date, data age, fetch time, credits charged and
+  whether it came from the cache; stale data is flagged.
+* **Phase 4 and 5 tabs.** *Corporate actions* (type and ex-date filters on the loaded data, dividend
+  timeline and annual totals), *Peers* (basis-checked comparison) and *AI analysis* each load only when their
+  own button is pressed. Cash-flow figures remain hidden (field paths not verified).
+* **Overview.** A header with the company name, NSE symbol, BSE code, ISIN, sector and industry, freshness,
+  as-of date, the private/local badge and the coverage badges; then *Market snapshot* cards (last price, market
+  capitalisation, 52-week high and low, face value) and *Valuation and returns* cards (P/E, P/B, BSE-reported
+  ROE and margins, QTAP annual ROE and ROCE, EV/EBITDA). Every card has a label, a large value, its unit, an origin
+  caption ("Reported by DalalOS" or "Calculated by QTAP") and a tooltip with the source, formula and, for converted
+  values, the exact reported value. Unavailable metrics show their status, never zero. Price change is not shown:
+  its unit is not documented. Prices and the 52-week range are in the market currency reported by DalalOS.
+* **Presentation.** Indian digit grouping (₹12,50,000 Cr); amounts in INR crore by default, labelled
+  "converted", with a switch to the values as reported; compact cards and a header with ticker, ISIN, sector
+  and freshness. Styling is scoped to this page. DalalOS data is rendered in static tables (no download toolbar,
+  no grid selection or clipboard copy), charts have image export removed, the AI digest is shown as plain text
+  (no copy button), and nothing is offered for download. Ordinary browser text selection cannot be prevented.
 
 ## Analytics engine (phase 2)
 
@@ -207,3 +328,9 @@ with sections `growth`, `profitability`, `financial_health`, `cash_flow`, `valua
 | `X-DalalOS-Credits-Charged` | Observed as `1` per request; not documented | Stored as a string on the original fetch |
 | `mf_pct` per period | Seen only under `latest`, not in each period | Per-period values cover the observed `_pct` fields |
 | Shareholding units | No `definitions` block observed | Documented as percentages (fields end in `_pct`) |
+| Phase 4 row fields | The OpenAPI schema leaves `data` untyped; field names come from the tool reference only | Every model keeps the raw rows; unknown numeric peer keys (e.g. EV multiples) are kept raw, not shown |
+| `dividend_yield` unit | Fraction in one doc page, percentage in another | Kept raw, never shown or derived |
+| Corporate-action `amount` | Meaning per event type (rights price, dividend, ...) not documented | Shown as reported only |
+| `ratio_text` orientation | Which side is old vs new for splits and bonuses | Shown as reported only |
+| Peers `limit` maximum | REST documents only the default 8; the MCP tool reference caps it at 15 | QTAP caps at 15 |
+| Pagination | `next_cursor` location (data vs envelope) | Both checked; only the first page is loaded |

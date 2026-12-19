@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable
 from urllib.parse import quote
@@ -23,7 +23,8 @@ from pydantic import SecretStr
 
 from qtap.fundamentals import exceptions as E
 from qtap.fundamentals.cache import ResponseCache, cache_key
-from qtap.fundamentals.models import (CompanyProfile, Envelope, Financials, ResponseMeta, Shareholding,
+from qtap.fundamentals.models import (CORPORATE_ACTION_TYPES, CompanyProfile, CompanySearch, CorporateActions,
+                                      Dividends, Envelope, Financials, Peers, ResponseMeta, Shareholding,
                                       parse_envelope)
 
 logger = logging.getLogger("qtap.fundamentals")
@@ -46,6 +47,51 @@ def normalise_symbol(symbol: str) -> str:
     if not _SYMBOL_RE.match(s):
         raise E.BadRequestError(f"{symbol!r} is not an NSE equity symbol (letters, digits, '&' or '-').")
     return s
+
+
+# REST OpenAPI (v0.1.0-beta): corporate-actions and dividends take years 1..10 or a from/to range of at most
+# 10 years. The MCP tool reference lists 1..20 and 1..15 for the corresponding tools; QTAP calls the REST route,
+# so it follows the REST bounds. Peers: REST documents only the default 8; the tool reference caps it at 15.
+MAX_YEARS = 10
+MAX_PEERS = 15
+MAX_SEARCH_RESULTS = 50   # /search limit: REST default 10; the tool reference caps it at 50
+MAX_QUERY_CHARS = 100
+
+
+def _iso_date(value, name: str) -> date:
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise E.BadRequestError(f"{name} must be an ISO date (YYYY-MM-DD).") from None
+
+
+def _range_params(years, from_date, to_date) -> dict:
+    """Either ``years`` (1..10, DalalOS default 5) or a from/to range (at most 10 years), never both."""
+    if years is not None and (from_date is not None or to_date is not None):
+        raise E.BadRequestError("use either years or a from/to date range, not both.")
+    if years is not None:
+        if isinstance(years, bool) or not isinstance(years, int) or not 1 <= years <= MAX_YEARS:
+            raise E.BadRequestError(f"years must be an integer from 1 to {MAX_YEARS}.")
+        return {"years": years}
+    params = {}
+    start = _iso_date(from_date, "from_date") if from_date is not None else None
+    end = _iso_date(to_date, "to_date") if to_date is not None else None
+    if start and end:
+        if start > end:
+            raise E.BadRequestError("from_date must not be after to_date.")
+        try:
+            limit = start.replace(year=start.year + MAX_YEARS)
+        except ValueError:  # 29 February
+            limit = start.replace(year=start.year + MAX_YEARS, day=28)
+        if end > limit:
+            raise E.BadRequestError(f"a date range may span at most {MAX_YEARS} years.")
+    if start:
+        params["from"] = start.isoformat()
+    if end:
+        params["to"] = end.isoformat()
+    return params
 
 
 def _retry_after_seconds(value: str | None) -> float | None:
@@ -159,6 +205,51 @@ class DalalOSClient:
         path = f"/stocks/{quote(normalise_symbol(symbol), safe='')}/shareholding"
         env, meta = self._get(path, params)
         return Shareholding.from_response(env.data, meta)
+
+    def search_companies(self, query: str, limit: int = 10) -> CompanySearch:
+        """Search the full DalalOS company universe by name, NSE symbol, BSE code or ISIN (one GET, cached).
+
+        Only the matches are returned; no statements are fetched. ``limit`` 1..50 (tool reference maximum).
+        """
+        q = " ".join((query or "").split())
+        if len(q) < 2 or len(q) > MAX_QUERY_CHARS or not q.isprintable():
+            raise E.BadRequestError(f"enter 2 to {MAX_QUERY_CHARS} characters: a company name, NSE symbol, BSE code "
+                                    "or ISIN.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_SEARCH_RESULTS:
+            raise E.BadRequestError(f"limit must be an integer from 1 to {MAX_SEARCH_RESULTS}.")
+        env, meta = self._get("/search", {"q": q, "limit": limit})
+        return CompanySearch.from_response(env.data, meta, q)
+
+    def corporate_actions(self, symbol: str, years: int | None = None, from_date: str | date | None = None,
+                          to_date: str | date | None = None, types=None) -> CorporateActions:
+        """Disclosed corporate actions (first page). ``types``: subset of ``CORPORATE_ACTION_TYPES``."""
+        params = _range_params(years, from_date, to_date)
+        if types:
+            wanted = [types] if isinstance(types, str) else list(types)
+            wanted = sorted({t.strip().lower() for w in wanted for t in str(w).split(",") if t.strip()})
+            unknown = [t for t in wanted if t not in CORPORATE_ACTION_TYPES]
+            if unknown:
+                raise E.BadRequestError(f"unknown action type(s) {unknown}; use {', '.join(CORPORATE_ACTION_TYPES)}.")
+            params["types"] = ",".join(wanted)
+        path = f"/stocks/{quote(normalise_symbol(symbol), safe='')}/corporate-actions"
+        env, meta = self._get(path, params)
+        return CorporateActions.from_response(env.data, meta, env.model_extra)
+
+    def dividends(self, symbol: str, years: int | None = None, from_date: str | date | None = None,
+                  to_date: str | date | None = None) -> Dividends:
+        """Cash-dividend history (amounts in rupees per share, as DalalOS documents)."""
+        params = _range_params(years, from_date, to_date)
+        path = f"/stocks/{quote(normalise_symbol(symbol), safe='')}/dividends"
+        env, meta = self._get(path, params)
+        return Dividends.from_response(env.data, meta, env.model_extra)
+
+    def peers(self, symbol: str, limit: int = 8) -> Peers:
+        """Sector/industry peer table. ``/relevant-peers`` is deliberately not used (not confirmed in production)."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PEERS:
+            raise E.BadRequestError(f"limit must be an integer from 1 to {MAX_PEERS}.")
+        path = f"/stocks/{quote(normalise_symbol(symbol), safe='')}/peers"
+        env, meta = self._get(path, {"limit": limit})
+        return Peers.from_response(env.data, meta, env.model_extra)
 
     # -------------------------------------------------------------- transport
     def _get(self, path: str, params: dict) -> tuple[Envelope, ResponseMeta]:

@@ -757,3 +757,16 @@ def test_every_non_ok_result_has_no_value_across_edge_cases():
         metrics += report.all_metrics()
     assert metrics and all((m.value is None) == (m.status != "ok") for m in metrics)
     assert all(m.value is None or (m.value == m.value and abs(m.value) != float("inf")) for m in metrics)
+
+
+def test_analyze_half_yearly_runs_growth_margins_and_balance_sheet_metrics():
+    h = [period("2026-09-30", 6, income={"revenue_from_operations": 2200.0, "net_income": 440.0},
+                bs={"stockholders_equity": 5000.0, "total_debt": 1000.0, "total_assets": 9000.0}),
+         period("2025-09-30", 6, income={"revenue_from_operations": 2000.0, "net_income": 400.0},
+                bs={"stockholders_equity": 4000.0, "total_debt": 1000.0, "total_assets": 8000.0})]
+    report = A.analyze(half_yearly=financials(h, period_type="half_yearly"), company_class="non_financial")
+    assert by_name(report.growth, "revenue_growth_yoy", "2026-09-30").value == pytest.approx(0.1)   # 2200/2000-1
+    assert by_name(report.profitability, "net_margin", "2026-09-30").value == pytest.approx(0.2)     # 440/2200
+    assert by_name(report.financial_health, "debt_to_equity", "2026-09-30").value == pytest.approx(0.2)
+    assert by_name(report.financial_health, "equity_growth_yoy", "2026-09-30").value == pytest.approx(0.25)
+    assert by_name(report.financial_health, "current_ratio").status == "unresolved"

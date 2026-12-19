@@ -94,8 +94,9 @@ class Envelope(BaseModel):
 
     @model_validator(mode="after")
     def _success_has_data(self):
-        if self.status == "success" and not self.no_data and not isinstance(self.data, dict):
-            raise ValueError("a success envelope must carry a 'data' object")
+        # OpenAPI: data is the "Tool payload (object or array)"; /search returns its matches as an array
+        if self.status == "success" and not self.no_data and not isinstance(self.data, (dict, list)):
+            raise ValueError("a success envelope must carry a 'data' object or array")
         return self
 
 
@@ -415,3 +416,281 @@ class Shareholding(BaseModel):
                    returned_rows=data.get("returned_rows") if isinstance(data.get("returned_rows"), int) else None,
                    truncated=data.get("truncated") if isinstance(data.get("truncated"), bool) else None,
                    window_change=_dict(data.get("window_change")), raw=data)
+
+
+# ------------------------------------------------------------------ corporate actions, dividends, peers (phase 4)
+# Field names follow the DalalOS tool reference (dalalos.in/tools) and the OpenAPI route descriptions
+# (source_url / source_url_reason, ttm_basis, null_reasons). The OpenAPI schema leaves `data` untyped, so every
+# model also keeps the raw rows; docs/FUNDAMENTALS.md lists the fields that remain unresolved.
+CORPORATE_ACTION_TYPES = ("dividend", "bonus", "split", "consolidation", "rights", "buyback", "demerger", "spinoff",
+                          "merger", "distribution", "other")
+
+
+def _next_cursor(data: dict, env_extra: dict | None = None) -> str | None:
+    cursor = data.get("next_cursor") if isinstance(data, dict) else None
+    if cursor is None and env_extra:
+        cursor = env_extra.get("next_cursor")
+    return cursor if isinstance(cursor, str) and cursor else None
+
+
+class CorporateAction(BaseModel):
+    event_type: str | None = None
+    sub_type: str | None = None
+    ex_date: date | None = None
+    record_date: date | None = None
+    payment_date: date | None = None
+    ratio_text: str | None = None          # exactly as reported; never parsed into a split factor
+    amount: float | None = None            # as reported; its meaning depends on the event and is not interpreted
+    amount_status: str = "missing"
+    raw_purpose: str | None = None
+    source_url: str | None = None
+    source_url_reason: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_raw(cls, a: Any) -> "CorporateAction":
+        a = _dict(a)
+        amount, status = number_or_none(a.get("amount"))
+        return cls(event_type=_str(a.get("event_type")), sub_type=_str(a.get("sub_type")),
+                   ex_date=parse_date(a.get("ex_date")), record_date=parse_date(a.get("record_date")),
+                   payment_date=parse_date(a.get("payment_date")), ratio_text=_str(a.get("ratio_text")),
+                   amount=amount, amount_status=status, raw_purpose=_str(a.get("raw_purpose")),
+                   source_url=_str(a.get("source_url")), source_url_reason=_str(a.get("source_url_reason")), raw=a)
+
+
+class CorporateActions(BaseModel):
+    meta: ResponseMeta
+    nse_symbol: str | None = None
+    count: int | None = None
+    actions: list[CorporateAction] = Field(default_factory=list)
+    next_cursor: str | None = None          # more rows exist; QTAP loads the first page only
+    history: dict = Field(default_factory=dict)
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_response(cls, data: Any, meta: ResponseMeta, env_extra: dict | None = None) -> "CorporateActions":
+        data = _dict(data)
+        rows = data.get("actions") if isinstance(data.get("actions"), list) else []
+        return cls(meta=meta, nse_symbol=_str(data.get("nse_symbol")),
+                   count=data.get("count") if isinstance(data.get("count"), int) else None,
+                   actions=[CorporateAction.from_raw(a) for a in rows], next_cursor=_next_cursor(data, env_extra),
+                   history=_dict(_dict(data.get("meta")).get("history")), raw=data)
+
+
+class Dividend(BaseModel):
+    """One cash dividend. ``amount`` is rupees per share (DalalOS docs); a dividend declared only as a
+    percentage of face value is flagged ``amount_unavailable`` by DalalOS and is never guessed."""
+
+    ex_date: date | None = None
+    record_date: date | None = None
+    payment_date: date | None = None
+    type: str | None = None                 # e.g. interim, final, special
+    amount: float | None = None
+    amount_status: str = "missing"          # ok | missing | unresolved | amount_unavailable
+    source_url: str | None = None
+    source_url_reason: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_raw(cls, d: Any) -> "Dividend":
+        d = _dict(d)
+        amount, status = number_or_none(d.get("amount"))
+        if d.get("amount_unavailable"):
+            amount, status = None, "amount_unavailable"
+        return cls(ex_date=parse_date(d.get("ex_date")), record_date=parse_date(d.get("record_date")),
+                   payment_date=parse_date(d.get("payment_date")), type=_str(d.get("type")), amount=amount,
+                   amount_status=status, source_url=_str(d.get("source_url")),
+                   source_url_reason=_str(d.get("source_url_reason")), raw=d)
+
+
+class AnnualDividendTotal(BaseModel):
+    fy: str | None = None
+    total: float | None = None
+    count: int | None = None
+    fy_end_price_date: date | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_raw(cls, t: Any) -> "AnnualDividendTotal":
+        t = _dict(t)
+        fy = t.get("fy")
+        return cls(fy=str(fy) if isinstance(fy, (str, int)) and not isinstance(fy, bool) else None,
+                   total=number_or_none(t.get("total"))[0],
+                   count=t.get("count") if isinstance(t.get("count"), int) else None,
+                   fy_end_price_date=parse_date(t.get("fy_end_price_date")), raw=t)
+
+
+class Dividends(BaseModel):
+    meta: ResponseMeta
+    nse_symbol: str | None = None
+    dividends: list[Dividend] = Field(default_factory=list)
+    annual_totals: list[AnnualDividendTotal] = Field(default_factory=list)
+    trailing_12m_dividend: float | None = None
+    # kept raw: the docs give conflicting units for dividend_yield (fraction vs percent); QTAP never derives a yield
+    dividend_yield_raw: Any = None
+    payout_ratio_raw: Any = None
+    next_cursor: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_response(cls, data: Any, meta: ResponseMeta, env_extra: dict | None = None) -> "Dividends":
+        data = _dict(data)
+        rows = data.get("dividends") if isinstance(data.get("dividends"), list) else []
+        totals = data.get("annual_totals") if isinstance(data.get("annual_totals"), list) else []
+        return cls(meta=meta, nse_symbol=_str(data.get("nse_symbol")), dividends=[Dividend.from_raw(d) for d in rows],
+                   annual_totals=[AnnualDividendTotal.from_raw(t) for t in totals],
+                   trailing_12m_dividend=number_or_none(data.get("trailing_12m_dividend"))[0],
+                   dividend_yield_raw=data.get("dividend_yield"), payout_ratio_raw=data.get("payout_ratio"),
+                   next_cursor=_next_cursor(data, env_extra), raw=data)
+
+
+# peer metrics documented by DalalOS, with their documented units
+PEER_METRICS = {"market_cap": "INR", "price": "INR", "pe": "x", "pb": "x", "revenue_ttm": "INR",
+                "net_income_ttm": "INR", "net_margin": "fraction", "roe": "fraction", "roa": "fraction",
+                "roce": "fraction", "debt_to_equity": "x"}
+PEER_IDENTITY = ("name", "nse_symbol", "isin")   # DalalOS identity keys used across its stock routes
+
+
+class PeerRow(BaseModel):
+    name: str | None = None
+    nse_symbol: str | None = None
+    isin: str | None = None
+    is_query: bool = False                  # the company the comparison was requested for
+    ttm_basis: str | None = None
+    metrics: dict[str, float | None] = Field(default_factory=dict)
+    unresolved: list[str] = Field(default_factory=list)
+    other_numeric: dict[str, float] = Field(default_factory=dict)   # undocumented numeric keys, kept raw
+    null_reasons: dict = Field(default_factory=dict)
+    null_reason_texts: dict = Field(default_factory=dict)
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_raw(cls, row: Any) -> "PeerRow":
+        row = _dict(row)
+        metrics, unresolved, other = {}, [], {}
+        for key in PEER_METRICS:
+            if key in row:
+                metrics[key], status = number_or_none(row[key])
+                if status == "unresolved":
+                    unresolved.append(key)
+        for key, value in row.items():
+            if key in PEER_METRICS or key in PEER_IDENTITY or isinstance(value, bool):
+                continue
+            number, status = number_or_none(value)
+            if status == "ok":
+                other[key] = number
+        return cls(**{k: _str(row.get(k)) for k in PEER_IDENTITY}, is_query=row.get("is_query") is True,
+                   ttm_basis=_str(row.get("ttm_basis")), metrics=metrics, unresolved=unresolved, other_numeric=other,
+                   null_reasons=_dict(row.get("null_reasons")), null_reason_texts=_dict(row.get("null_reason_texts")),
+                   raw=row)
+
+
+class Peers(BaseModel):
+    meta: ResponseMeta
+    rows: list[PeerRow] = Field(default_factory=list)
+    peer_medians: dict[str, float | None] = Field(default_factory=dict)
+    grain: str | None = None
+    grain_value: str | None = None
+    grain_widened: bool | None = None
+    size_banded: bool | None = None
+    peer_count: int | None = None
+    next_cursor: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_response(cls, data: Any, meta: ResponseMeta, env_extra: dict | None = None) -> "Peers":
+        data = _dict(data)
+        rows = data.get("peers") if isinstance(data.get("peers"), list) else []
+        medians = {k: number_or_none(v)[0] for k, v in _dict(data.get("peer_medians")).items()}
+        return cls(meta=meta, rows=[PeerRow.from_raw(r) for r in rows], peer_medians=medians,
+                   grain=_str(data.get("grain")), grain_value=_str(data.get("grain_value")),
+                   grain_widened=data.get("grain_widened") if isinstance(data.get("grain_widened"), bool) else None,
+                   size_banded=data.get("size_banded") if isinstance(data.get("size_banded"), bool) else None,
+                   peer_count=data.get("peer_count") if isinstance(data.get("peer_count"), int) else None,
+                   next_cursor=_next_cursor(data, env_extra), raw=data)
+
+    @property
+    def query_row(self) -> PeerRow | None:
+        return next((r for r in self.rows if r.is_query), None)
+
+
+# ------------------------------------------------------------------ company search (full DalalOS universe)
+# GET /search?q=&limit= (OpenAPI: free-text name / NSE symbol / BSE code / ISIN; limit default 10). Row fields from the
+# DalalOS tool reference: isin, company_id, name, nse_symbol, bse_code, sector, industry, company_type. The OpenAPI
+# document leaves `data` untyped, so a list of rows, or an object holding one list of company rows, is accepted.
+SEARCH_ROW_KEYS = ("isin", "company_id", "name", "nse_symbol", "bse_code", "sector", "industry", "company_type")
+
+
+class CompanyMatch(BaseModel):
+    isin: str | None = None
+    company_id: Any = None
+    name: str | None = None
+    nse_symbol: str | None = None
+    bse_code: str | None = None
+    sector: str | None = None
+    industry: str | None = None
+    company_type: str | None = None
+    raw: dict = Field(default_factory=dict)
+
+    @classmethod
+    def from_raw(cls, row: Any) -> "CompanyMatch":
+        row = _dict(row)
+        bse = row.get("bse_code")
+        return cls(isin=_str(row.get("isin")), company_id=row.get("company_id"), name=_str(row.get("name")),
+                   nse_symbol=_str(row.get("nse_symbol")),
+                   bse_code=str(bse) if isinstance(bse, (str, int)) and not isinstance(bse, bool) and str(bse).strip()
+                   else None, sector=_str(row.get("sector")), industry=_str(row.get("industry")),
+                   company_type=_str(row.get("company_type")), raw=row)
+
+    @property
+    def identifier(self) -> str | None:
+        """What later requests use: the ISIN (unique, valid for NSE- and BSE-listed companies), else the NSE
+        symbol, else the BSE code. DalalOS stock routes accept all three."""
+        return self.isin or self.nse_symbol or self.bse_code
+
+    @property
+    def listing(self) -> str:
+        if self.nse_symbol and self.bse_code:
+            return "NSE and BSE"
+        return "NSE only" if self.nse_symbol else ("BSE only" if self.bse_code else "listing not reported")
+
+
+def _search_rows(data: Any) -> tuple[list, bool]:
+    """(rows, shape_resolved) from the untyped search payload."""
+    if isinstance(data, list):
+        return data, True
+    if isinstance(data, dict):
+        lists = [v for v in data.values() if isinstance(v, list) and v and all(isinstance(r, dict) for r in v)
+                 and any(k in v[0] for k in ("isin", "name", "nse_symbol"))]
+        if len(lists) == 1:
+            return lists[0], True
+        if not any(isinstance(v, list) and v for v in data.values()):
+            return [], True                     # an object without rows: no matches
+    return [], data is None
+
+
+class CompanySearch(BaseModel):
+    meta: ResponseMeta
+    query: str
+    matches: list[CompanyMatch] = Field(default_factory=list)
+    shape_resolved: bool = True               # False: the payload shape was not recognised (no rows guessed)
+    raw: Any = None
+
+    @classmethod
+    def from_response(cls, data: Any, meta: ResponseMeta, query: str) -> "CompanySearch":
+        rows, resolved = _search_rows(data)
+        return cls(meta=meta, query=query, matches=[CompanyMatch.from_raw(r) for r in rows], shape_resolved=resolved,
+                   raw=data)
+
+    @property
+    def typo_suggestion(self) -> bool:
+        return self.meta.reason_code == "typo_suggestion"
+
+    @property
+    def duplicate_names(self) -> list[str]:
+        """Company names that appear more than once (case-insensitive): pick by ISIN or symbol."""
+        seen: dict[str, int] = {}
+        for m in self.matches:
+            if m.name:
+                seen[m.name.casefold()] = seen.get(m.name.casefold(), 0) + 1
+        return sorted({m.name for m in self.matches if m.name and seen[m.name.casefold()] > 1})

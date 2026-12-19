@@ -17,7 +17,8 @@ from qtap.ai.agents import AGENTS
 from qtap.ai.llm import LLMError
 from qtap.ai.tools import run_tool
 from qtap.config import BENCHMARK
-from qtap.dashboard import charts, equity_lab, ma_lab, monte_carlo_page, options_page, research_pages
+from qtap.dashboard import (charts, equity_lab, fundamentals_page, ma_lab, monte_carlo_page, options_page,
+                             research_pages)
 from qtap.settings import get_settings
 
 st.set_page_config(page_title="AI Trading Analytics Platform", page_icon="📈", layout="wide")
@@ -509,6 +510,7 @@ PAGES = {
     "Statistical Research": page_statistics,
     "AI Research Workflow": page_workflow,
     "Datasets & Knowledge": page_data,
+    "Fundamental Analysis": lambda: fundamentals_page.render(DARK),
 }
 PRIMARY = 9
 

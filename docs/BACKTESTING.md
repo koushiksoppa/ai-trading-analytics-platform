@@ -61,6 +61,27 @@ period end. Metrics are annualised with 52 or 12 bars per year. One-bar VaR is l
 
 ## Monte Carlo Simulation Lab
 
+### Fixed-endpoint shuffle analysis
+
+A separate mode of the lab (`research.montecarlo.fixed_endpoint_analysis`, `services.monte_carlo_fixed_endpoint`)
+that runs the existing `shuffle` generator with the horizon fixed to the complete history: every path is a
+permutation of the historical returns, uses each return exactly once, starts at the initial capital and ends at
+the same wealth (the product of 1 + r does not depend on order). Only the route differs, so the mode reports path
+risk, never a terminal probability of loss.
+
+* Max drawdown = min over t of W_t / max(W_0..W_t) - 1, with W_0 = 1 (the start is the first peak).
+* "Max drawdown deeper than h" = max drawdown < -h (strict); default thresholds 5, 10, 15 and 20%.
+* "Falls below initial capital" = W_t < 1 for some t >= 1. Under water = W_t strictly below the running peak;
+  the longest run (bars) and the share of bars under water are reported.
+* Probabilities are permutation-ordering probabilities, labelled as such on the page: the share of simulated orderings with the event: each uniformly random permutation is equally
+  likely, so these estimate the share of all orderings, not the likelihood of any single path. Each comes with a
+  binomial standard error sqrt(p(1-p)/n) and a 95% Wilson interval for the Monte Carlo sampling error.
+* The historical order is evaluated the same way; the share of orderings at least as deep as history's drawdown
+  is shown. Representative paths are picked at evenly spaced max-drawdown ranks.
+* Same path, cell and shuffle-work limits as `shuffle`; the same seed gives the same orderings.
+
+### Forward simulation
+
 * **Input returns.** Net periodic returns of one backtest (strategy rules, sizing, costs and execution model as in
   the Equity Strategy Lab), or the instrument's close-to-close returns for buy & hold. Leading flat bars before the
   first non-zero return (indicator warm-up) are dropped; later flat periods are kept, since they are part of the

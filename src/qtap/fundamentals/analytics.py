@@ -753,9 +753,15 @@ def _financials_warnings(label: str, fin: Financials) -> list[str]:
 def analyze(quarterly: Financials | None = None, annual: Financials | None = None,
             profile: CompanyProfile | None = None, holdings: Shareholding | None = None,
             company_class: CompanyClass | None = None,
-            cash_flow_fields: CashFlowFields = VERIFIED_CASH_FLOW_FIELDS) -> FundamentalAnalysis:
-    """Run every analysis on whatever inputs are given. Each response is analysed on its own."""
-    fin_type = next((f.raw.get("company_type") for f in (annual, quarterly) if f and f.raw.get("company_type")), None)
+            cash_flow_fields: CashFlowFields = VERIFIED_CASH_FLOW_FIELDS, *,
+            half_yearly: Financials | None = None) -> FundamentalAnalysis:
+    """Run every analysis on whatever inputs are given. Each response is analysed on its own.
+
+    Balance-sheet metrics run on every response that has balance sheets (DalalOS files them
+    mostly half-yearly); ROE, ROCE and cash flow need annual periods.
+    """
+    fin_type = next((f.raw.get("company_type") for f in (annual, half_yearly, quarterly)
+                     if f and f.raw.get("company_type")), None)
     cls = classify_company((profile.company_type if profile else None) or fin_type,
                            profile.sector if profile else None, profile.industry if profile else None,
                            override=company_class)
@@ -765,6 +771,13 @@ def analyze(quarterly: Financials | None = None, annual: Financials | None = Non
         for key in GROWTH_METRICS:
             report.growth += growth(quarterly, key, "yoy") + growth(quarterly, key, "qoq")
         report.profitability += profitability(quarterly, cls)
+        report.financial_health += financial_health(quarterly, cls)
+    if half_yearly:
+        report.warnings += _financials_warnings("half-yearly", half_yearly)
+        for key in GROWTH_METRICS:
+            report.growth += growth(half_yearly, key, "yoy")
+        report.profitability += profitability(half_yearly, cls)
+        report.financial_health += financial_health(half_yearly, cls)
     if annual:
         report.warnings += _financials_warnings("annual", annual)
         for key in GROWTH_METRICS:

@@ -409,3 +409,86 @@ def distribution_histogram(values, title: str, x_title: str, dark=False, percent
     fig.update_xaxes(title=x_title, tickformat=".0%" if percent else ",.0f")
     fig.update_layout(hovermode="closest", showlegend=False, margin=dict(t=96))
     return fig
+
+
+# ------------------------------------------------------------------ fundamental analysis
+def fundamentals_bars(labels: list, series: dict, y_title: str, title=None, dark=False, height=340):
+    """Grouped bars per reporting period; a missing value (None) is a gap, never a zero bar."""
+    fig = go.Figure()
+    for slot, (name, values) in enumerate(series.items()):
+        fig.add_trace(go.Bar(x=labels, y=list(values), name=name,
+                             marker=dict(color=colour(slot, dark), line=dict(width=0)),
+                             hovertemplate="%{x}: %{y:,.2f}<extra>%{fullData.name}</extra>"))
+    fig = _layout(fig, title, y_title, height)
+    fig.update_layout(barmode="group", hovermode="closest")
+    fig.update_xaxes(type="category")
+    fig.update_yaxes(exponentformat="B")  # 600B rather than the SI "600G"
+    return fig
+
+
+def fundamentals_lines(labels: list, series: dict, y_title: str, title=None, dark=False, percent_fraction=False,
+                       suffix="", height=320):
+    """Lines per reporting period. ``percent_fraction`` formats fractions as % (0.25 -> 25%); otherwise values
+    are shown as given with ``suffix`` (e.g. percentages reported as 71.5 -> '71.5%')."""
+    fig = go.Figure()
+    for slot, (name, values) in enumerate(series.items()):
+        hover = "%{x}: %{y:.1%}" if percent_fraction else "%{x}: %{y:.2f}" + suffix
+        fig.add_trace(go.Scatter(x=labels, y=values, name=name, mode="lines+markers", connectgaps=False,
+                                 line=dict(width=2, color=colour(slot, dark)), marker=dict(size=6),
+                                 hovertemplate=hover + "<extra>%{fullData.name}</extra>"))
+    fig = _layout(fig, title, y_title, height, percent=percent_fraction)
+    fig.update_xaxes(type="category")
+    if suffix and not percent_fraction:
+        fig.update_yaxes(ticksuffix=suffix)
+    return fig
+
+
+# ------------------------------------------------------------------ fixed-endpoint shuffle analysis
+def fixed_endpoint_paths(fan: dict, periods: int, initial_capital: float, dark=False, title=None):
+    """Reordered histories with a common start and end. Paths are ranked by max drawdown (deepest first)."""
+    x = np.asarray(fan["step"], dtype=float) / periods
+    samples = fan.get("samples") or []
+    mdds = fan.get("sample_max_drawdown") or []
+    main, grey, worst = colour(0, dark), NEUTRAL[int(dark)], colour(7, dark)
+    p5, p95 = np.asarray(fan["percentiles"]["p5"], float), np.asarray(fan["percentiles"]["p95"], float)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=x, y=p95, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=x, y=p5, mode="lines", line=dict(width=0), fill="tonexty",
+                             fillcolor=_alpha(main, 0.12), name="5th-95th percentile", hoverinfo="skip"))
+    for i, path in enumerate(samples):
+        fig.add_trace(go.Scatter(x=x, y=path, mode="lines", line=dict(width=0.8, color=_alpha(grey, 0.35)),
+                                 name="Sample orderings", legendgroup="s", showlegend=i == 1, hoverinfo="skip"))
+    if samples:
+        for idx, label, col in ((0, "Deepest drawdown", worst), (len(samples) - 1, "Shallowest drawdown", main)):
+            dd = f" ({mdds[idx]:.1%})" if idx < len(mdds) else ""
+            fig.add_trace(go.Scatter(x=x, y=samples[idx], mode="lines", line=dict(width=2.2, color=col),
+                                     name=label + dd, hovertemplate="%{y:,.0f}<extra>" + label + "</extra>"))
+    end = samples[0][-1] if samples else initial_capital
+    fig.add_trace(go.Scatter(x=[x[0], x[-1]], y=[initial_capital, end], mode="markers",
+                             marker=dict(size=9, color=grey, symbol="circle"), name="Common start and end",
+                             hovertemplate="%{y:,.0f}<extra>common to every path</extra>"))
+    fig.add_hline(y=initial_capital, line=dict(width=1, dash="dash", color=grey))
+    fig = _layout(fig, title, "Portfolio value", 500)
+    fig.update_xaxes(title="Years from start", ticksuffix="y", hoverformat=".2f", range=[0, x[-1]])
+    fig.update_yaxes(tickformat=",.0f")
+    fig.update_layout(hovermode="closest", margin=dict(t=110))
+    return fig
+
+
+def event_probabilities(events: list[dict], dark=False, title="Probability of path events"):
+    """Horizontal bars of estimated probabilities with 95% interval error bars."""
+    labels = [e["label"] for e in events]
+    p = [e["probability"] for e in events]
+    lo = [e["probability"] - e["ci_low"] for e in events]
+    hi = [e["ci_high"] - e["probability"] for e in events]
+    fig = go.Figure(go.Bar(x=p, y=labels, orientation="h", marker=dict(color=colour(0, dark), line=dict(width=0)),
+                           error_x=dict(type="data", symmetric=False, array=hi, arrayminus=lo,
+                                        color=NEUTRAL[int(dark)], thickness=1.2),
+                           customdata=[[e["ci_low"], e["ci_high"], e["count"], e["n"]] for e in events],
+                           hovertemplate="%{y}: %{x:.1%} (95% CI %{customdata[0]:.1%}-%{customdata[1]:.1%}; "
+                                         "%{customdata[2]} of %{customdata[3]} orderings)<extra></extra>"))
+    fig = _layout(fig, title, None, 80 + 42 * len(events))
+    fig.update_xaxes(tickformat=".0%", range=[0, 1.05], title="Estimated probability")
+    fig.update_yaxes(autorange="reversed", gridcolor="rgba(0,0,0,0)")
+    fig.update_layout(hovermode="closest", showlegend=False)
+    return fig

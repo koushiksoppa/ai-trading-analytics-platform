@@ -8,7 +8,8 @@ from streamlit.testing.v1 import AppTest
 APP = Path(__file__).resolve().parents[1] / "src" / "qtap" / "dashboard" / "app.py"
 PAGES = ["Market Overview", "Equity Strategy Lab", "Risk Analytics", "Statistical Research",
          "AI Research Workflow", "AI Research Assistant", "Datasets & Knowledge", "Options Strategy Lab",
-         "Strategy Comparison", "Backtesting & Research", "Portfolio Analytics", "Monte Carlo Simulation Lab"]
+         "Strategy Comparison", "Backtesting & Research", "Portfolio Analytics", "Monte Carlo Simulation Lab",
+         "Fundamental Analysis"]
 
 
 @pytest.mark.parametrize("page", PAGES)

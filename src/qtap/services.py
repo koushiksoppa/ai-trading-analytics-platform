@@ -881,18 +881,15 @@ def validation_report(instrument: str, key: str, base_params: dict | None, param
 BUY_AND_HOLD = "buy_hold"
 
 
-def monte_carlo_lab(instrument: str, key: str, params: dict | None = None, timeframe="daily", start=None, end=None,
-                    method="block_bootstrap", n_paths=1000, horizon_bars: int | None = None, block=20, seed=0,
-                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, execution="signal_close",
-                    n_samples=40) -> dict:
-    """Monte Carlo Simulation Lab: resample one strategy's historical returns into many equity paths.
+def _strategy_returns(instrument, key, params, timeframe, start, end, initial_capital, commission_bps,
+                      slippage_bps, execution):
+    """(bars, returns, name, metrics, periods per year) of one strategy, as resampled by the Monte Carlo lab.
 
-    The returns come from the regular backtest pipeline on real snapshot data (or the
-    instrument's own close-to-close returns for ``key="buy_hold"``). Leading flat bars
-    before the strategy's first non-zero return (indicator warm-up) are dropped.
+    The returns come from the regular backtest pipeline on real snapshot data (or the instrument's own
+    close-to-close returns for ``key="buy_hold"``); leading flat warm-up bars are dropped and the
+    metrics describe exactly the returns that are resampled.
     """
     from qtap.backtest.results import compute_metrics
-    from qtap.research import montecarlo as mc
     from qtap.signals.runner import run_rule_backtest
 
     bars = load_bars(instrument, timeframe, start, end, min_rows=30)
@@ -911,7 +908,27 @@ def monte_carlo_lab(instrument: str, key: str, params: dict | None = None, timef
             raise ValueError("the strategy never held a position in this period, so there are no returns to "
                              "resample - choose another strategy, parameters or a longer period")
         rets = rets.iloc[active[0]:]
-        metrics = compute_metrics(rets, trades, ppy)  # on exactly the returns that are resampled
+        metrics = compute_metrics(rets, trades, ppy)
+    except (ValueError, KeyError) as exc:
+        raise ServiceError(str(exc).strip("'\"")) from exc
+    return bars, rets, name, metrics, ppy
+
+
+def monte_carlo_lab(instrument: str, key: str, params: dict | None = None, timeframe="daily", start=None, end=None,
+                    method="block_bootstrap", n_paths=1000, horizon_bars: int | None = None, block=20, seed=0,
+                    initial_capital=1_000_000.0, commission_bps=3.0, slippage_bps=5.0, execution="signal_close",
+                    n_samples=40) -> dict:
+    """Monte Carlo Simulation Lab: resample one strategy's historical returns into many equity paths.
+
+    The returns come from the regular backtest pipeline on real snapshot data (or the
+    instrument's own close-to-close returns for ``key="buy_hold"``). Leading flat bars
+    before the strategy's first non-zero return (indicator warm-up) are dropped.
+    """
+    from qtap.research import montecarlo as mc
+
+    bars, rets, name, metrics, ppy = _strategy_returns(instrument, key, params, timeframe, start, end,
+                                                       initial_capital, commission_bps, slippage_bps, execution)
+    try:
         horizon = int(horizon_bars or len(rets))
         sim = mc.simulate(rets, method, n_paths, horizon, block, seed, ppy, initial_capital, n_samples)
     except (ValueError, KeyError) as exc:
@@ -935,6 +952,52 @@ def monte_carlo_lab(instrument: str, key: str, params: dict | None = None, timef
         "notes": sim.notes,
         "measure": "real-world resampling of historical strategy returns - not a forecast",
         "disclaimer": mc.DISCLAIMER,
+    })
+
+
+def monte_carlo_fixed_endpoint(instrument: str, key: str, params: dict | None = None, timeframe="daily",
+                               start=None, end=None, n_paths=1000, seed=0, initial_capital=1_000_000.0,
+                               thresholds=(0.05, 0.10, 0.15, 0.20), commission_bps=3.0, slippage_bps=5.0,
+                               execution="signal_close", n_samples=40) -> dict:
+    """Fixed-endpoint shuffle analysis: every ordering of the complete history of one strategy's returns.
+
+    Same returns as :func:`monte_carlo_lab`; the horizon is the history length, so every path ends at the
+    same wealth and only path risk (drawdowns, time under water) is analysed.
+    """
+    from qtap.research import montecarlo as mc
+
+    bars, rets, name, metrics, ppy = _strategy_returns(instrument, key, params, timeframe, start, end,
+                                                       initial_capital, commission_bps, slippage_bps, execution)
+    try:
+        res = mc.fixed_endpoint_analysis(rets, n_paths, seed, ppy, initial_capital, thresholds, n_samples)
+    except (ValueError, KeyError) as exc:
+        raise ServiceError(str(exc).strip("'\"")) from exc
+
+    def event(e):
+        return {"label": e.label, "definition": e.definition, "count": e.count, "n": e.n,
+                "probability": e.probability, "standard_error": e.standard_error, "ci_low": e.ci_low,
+                "ci_high": e.ci_high}
+
+    pct = lambda x: {f"p{p}": float(np.percentile(x, p)) for p in mc.PERCENTILES}  # noqa: E731
+    return to_jsonable({
+        "instrument": bars.attrs["instrument"], "strategy": key, "strategy_name": name, "timeframe": timeframe,
+        "periods_per_year": ppy, "data_source": EQUITY_DATA_SOURCE,
+        "history": {"start": rets.index[0].date().isoformat(), "end": rets.index[-1].date().isoformat(),
+                    "returns": int(len(rets)), "metrics": metrics},
+        "config": {"mode": "fixed_endpoint", "n_paths": res.n_paths, "horizon_bars": res.horizon, "seed": res.seed,
+                   "initial_capital": res.initial_capital, "thresholds": list(res.thresholds)},
+        "terminal": {"wealth": res.terminal_wealth, "multiple": res.terminal_multiple,
+                     "max_rel_deviation": res.terminal_max_rel_deviation},
+        "historical": res.historical, "historical_mdd_share_as_deep": res.historical_mdd_share_as_deep,
+        "events": {"drawdown": [event(e) for e in res.drawdown_events], "below_start": event(res.below_start)},
+        "distributions": {"max_drawdown": res.max_drawdown, "longest_underwater": res.longest_underwater,
+                          "underwater_fraction": res.underwater_fraction, "min_wealth": res.min_wealth},
+        "summary": {"max_drawdown": pct(res.max_drawdown), "longest_underwater": pct(res.longest_underwater),
+                    "underwater_fraction": pct(res.underwater_fraction)},
+        "fan": {"step": list(range(res.horizon + 1)), "percentiles": {f"p{p}": v for p, v in res.percentiles.items()},
+                "samples": res.sample_paths, "sample_max_drawdown": res.sample_max_drawdown},
+        "notes": res.notes, "disclaimer": mc.DISCLAIMER,
+        "measure": "conditional path-ordering analysis of one history - not a forecast of future wealth",
     })
 
 
@@ -1035,3 +1098,252 @@ def _load_dataset_frame(dataset_id: str) -> pd.DataFrame:
             raise ServiceError(f"no dataset with id {dataset_id!r}")
         path = rec.path
     return pd.read_csv(path, index_col=0, parse_dates=True).sort_index()
+
+
+# ------------------------------------------------------------------ company fundamentals (DalalOS, private)
+FUNDAMENTALS_HISTORY_LIMITS = (4, 8, 12, 20)
+SHAREHOLDING_HISTORY = 13  # quarters: enough for a three-year comparison
+
+
+def fundamentals_access() -> dict:
+    """Whether DalalOS data may be loaded here. Never contains the key.
+
+    ``status`` is ``ready``, ``blocked`` (public deployment / hosted key: data stays private) or
+    ``not_configured``.
+    """
+    from qtap.settings import get_settings
+
+    s = get_settings()
+    if s.dalalos_public_access_blocked:
+        return {"status": "blocked", "message": (
+            "Fundamental Analysis is private and local only. DalalOS data is not shown on public deployments "
+            "until its usage permissions are confirmed.")}
+    if s.dalalos_config_error:
+        return {"status": "not_configured", "message": s.dalalos_config_error}
+    return {"status": "ready", "message": "DalalOS is configured."}
+
+
+FUNDAMENTALS_SEARCH_LIMITS = (10, 20, 50)
+RECENT_FILING_MONTHS = 12   # a latest financial period older than this (vs the data's as-of date) is "no recent filing"
+
+
+def search_fundamental_companies(query: str, limit: int = 10):
+    """Search the full DalalOS company universe (name, NSE symbol, BSE code or ISIN). One GET, cached.
+
+    Independent of the backtesting universe (``UNIVERSE`` / ``snapshot_tickers``). Returns a ``CompanySearch``.
+    """
+    from qtap.fundamentals import exceptions as FE
+
+    access = fundamentals_access()
+    if access["status"] != "ready":
+        raise ServiceError(access["message"])
+    raw = (query or "").strip()
+    if raw.startswith("^") or raw.lower().startswith(DATASET_PREFIX):
+        raise ServiceError("Search NSE- or BSE-listed companies by name, symbol, BSE code or ISIN; indices and "
+                           "uploaded datasets have no fundamentals.")
+    if limit not in FUNDAMENTALS_SEARCH_LIMITS:
+        raise ServiceError(f"results per search must be one of {FUNDAMENTALS_SEARCH_LIMITS}")
+    try:
+        client = make_fundamentals_client()
+        with client:
+            return client.search_companies(raw, limit)
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+
+
+def _months_between(earlier: date, later: date) -> int:
+    return (later.year - earlier.year) * 12 + later.month - earlier.month
+
+
+def fundamentals_coverage(result: dict) -> list[dict]:
+    """What is available for a loaded company: [{"item", "status", "detail"}], status in available | unavailable |
+    warning | not_loaded. Derived only from the responses already loaded (no request)."""
+    out = []
+    profile, fin, hold = result.get("profile"), result.get("financials"), result.get("holdings")
+    errors = result.get("errors") or {}
+    found = profile is not None or result.get("company") is not None
+    out.append({"item": "Company found", "status": "available" if found else "unavailable",
+                "detail": (profile.name if profile and profile.name else None) or errors.get("profile", "not found")})
+    periods = [p.period_end for p in fin.periods if p.period_end] if fin is not None else []
+    if fin is None:
+        out.append({"item": "Financials", "status": "unavailable", "detail": errors.get("financials", "not loaded")})
+    elif not periods:
+        out.append({"item": "Financials", "status": "unavailable", "detail": "no filed financial statements returned"})
+    else:
+        out.append({"item": "Financials", "status": "available",
+                    "detail": f"{len(periods)} periods, latest {max(periods).isoformat()}"})
+        try:
+            ref = date.fromisoformat(str(fin.meta.as_of)[:10]) if fin.meta.as_of else date.today()
+        except ValueError:
+            ref = date.today()
+        gap = _months_between(max(periods), ref)
+        out.append({"item": "Recent filing", "status": "warning" if gap > RECENT_FILING_MONTHS else "available",
+                    "detail": (f"No recent filing: latest period ends {max(periods).isoformat()}, {gap} months before "
+                               f"{ref.isoformat()}") if gap > RECENT_FILING_MONTHS else
+                    f"latest period ends {max(periods).isoformat()}"})
+    quarters = [p.period_end for p in hold.periods if p.period_end] if hold is not None else []
+    if not quarters:
+        out.append({"item": "Shareholding", "status": "unavailable",
+                    "detail": errors.get("holdings", "no shareholding pattern returned")})
+    else:
+        out.append({"item": "Shareholding", "status": "available", "detail": f"latest quarter {max(quarters)}"})
+    if "corporate_actions" not in result and not (result.get("events_errors") or {}).get("corporate_actions"):
+        out.append({"item": "Corporate actions", "status": "not_loaded", "detail": "load them in the Corporate actions "
+                                                                                    "tab"})
+    elif result.get("corporate_actions") is None:
+        out.append({"item": "Corporate actions", "status": "unavailable",
+                    "detail": (result.get("events_errors") or {}).get("corporate_actions", "not returned")})
+    elif not result["corporate_actions"].actions:
+        out.append({"item": "Corporate actions", "status": "unavailable", "detail": "none reported in the window"})
+    else:
+        out.append({"item": "Corporate actions", "status": "available",
+                    "detail": f"{len(result['corporate_actions'].actions)} actions"})
+    return out
+
+
+def make_fundamentals_client():
+    """The DalalOS client built from settings (with its response cache). Tests replace this."""
+    from qtap.fundamentals.client import DalalOSClient
+
+    return DalalOSClient.from_settings()
+
+
+def load_fundamentals(symbol: str, period_type: str = "quarterly", statement_type: str = "auto",
+                      limit: int = 8, company_class: str | None = None) -> dict:
+    """Profile, financial statements and shareholding for one NSE equity, plus the Phase 2 analysis.
+
+    Three GET requests at most (each answered from the cache when possible). Sections that fail
+    are reported in ``errors``; after an authentication, credit or permission error no further
+    request is sent. Returns the fundamentals models (for the dashboard), not JSON.
+    """
+    from qtap.fundamentals import exceptions as FE
+    from qtap.fundamentals.analytics import analyze
+    from qtap.fundamentals.client import PERIOD_TYPES, STATEMENT_TYPES, normalise_symbol
+
+    access = fundamentals_access()
+    if access["status"] != "ready":
+        raise ServiceError(access["message"])
+    raw = (symbol or "").strip()
+    if raw.startswith("^") or raw.lower().startswith(DATASET_PREFIX):
+        raise ServiceError("Fundamentals are available for NSE equities only, not indices or uploaded datasets.")
+    if period_type not in PERIOD_TYPES or statement_type not in STATEMENT_TYPES:
+        raise ServiceError("unsupported period or statement type")
+    if limit not in FUNDAMENTALS_HISTORY_LIMITS:
+        raise ServiceError(f"history limit must be one of {FUNDAMENTALS_HISTORY_LIMITS}")
+    try:
+        sym = normalise_symbol(raw)
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+
+    out = {"symbol": sym, "period_type": period_type, "statement_type": statement_type, "limit": limit,
+           "profile": None, "financials": None, "holdings": None, "analysis": None, "errors": {}}
+    fatal = (FE.AuthenticationError, FE.QuotaExceededError, FE.PermissionDeniedError, FE.DalalOSNotConfiguredError)
+    try:
+        client = make_fundamentals_client()
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+    with client:
+        calls = (("profile", lambda: client.profile(sym)),
+                 ("financials", lambda: client.financials(sym, period_type, statement_type, limit=limit)),
+                 ("holdings", lambda: client.shareholding(sym, limit=max(limit, SHAREHOLDING_HISTORY))))
+        for key, call in calls:
+            try:
+                out[key] = call()
+            except fatal as exc:
+                out["errors"][key] = str(exc)
+                break  # the other requests would fail the same way
+            except FE.DalalOSError as exc:
+                out["errors"][key] = str(exc)
+    fin = out["financials"]
+    by_type = {period_type: fin} if fin is not None else {}
+    out["analysis"] = analyze(quarterly=by_type.get("quarterly"), annual=by_type.get("annual"),
+                              half_yearly=by_type.get("half_yearly"), profile=out["profile"],
+                              holdings=out["holdings"], company_class=company_class)
+    return out
+
+
+CORPORATE_ACTION_YEARS = (1, 3, 5, 10)
+PEER_LIMITS = (5, 8, 10, 15)
+
+
+def _fundamentals_symbol(symbol: str) -> str:
+    from qtap.fundamentals import exceptions as FE
+    from qtap.fundamentals.client import normalise_symbol
+
+    access = fundamentals_access()
+    if access["status"] != "ready":
+        raise ServiceError(access["message"])
+    raw = (symbol or "").strip()
+    if raw.startswith("^") or raw.lower().startswith(DATASET_PREFIX):
+        raise ServiceError("Fundamentals are available for NSE equities only, not indices or uploaded datasets.")
+    try:
+        return normalise_symbol(raw)
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+
+
+def _fetch_sections(calls) -> tuple[dict, dict]:
+    """Run (key, call) pairs; stop after an authentication, credit or permission error."""
+    from qtap.fundamentals import exceptions as FE
+
+    fatal = (FE.AuthenticationError, FE.QuotaExceededError, FE.PermissionDeniedError, FE.DalalOSNotConfiguredError)
+    out, errors = {}, {}
+    for key, call in calls:
+        try:
+            out[key] = call()
+        except fatal as exc:
+            errors[key] = str(exc)
+            break
+        except FE.DalalOSError as exc:
+            errors[key] = str(exc)
+    return out, errors
+
+
+def load_corporate_events(symbol: str, years: int = 5) -> dict:
+    """Corporate actions and dividend history (two GET requests, cached). Returns models, not JSON."""
+    from qtap.fundamentals import exceptions as FE
+
+    sym = _fundamentals_symbol(symbol)
+    if years not in CORPORATE_ACTION_YEARS:
+        raise ServiceError(f"years must be one of {CORPORATE_ACTION_YEARS}")
+    try:
+        client = make_fundamentals_client()
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+    with client:
+        out, errors = _fetch_sections((("corporate_actions", lambda: client.corporate_actions(sym, years=years)),
+                                       ("dividends", lambda: client.dividends(sym, years=years))))
+    return {"symbol": sym, "years": years, "corporate_actions": out.get("corporate_actions"),
+            "dividends": out.get("dividends"), "errors": errors}
+
+
+def load_peers(symbol: str, limit: int = 8) -> dict:
+    """Peer comparison (one GET request to /peers, cached). /relevant-peers is not used."""
+    from qtap.fundamentals import exceptions as FE
+
+    sym = _fundamentals_symbol(symbol)
+    if limit not in PEER_LIMITS:
+        raise ServiceError(f"peer limit must be one of {PEER_LIMITS}")
+    try:
+        client = make_fundamentals_client()
+    except FE.DalalOSError as exc:
+        raise ServiceError(str(exc)) from None
+    with client:
+        out, errors = _fetch_sections((("peers", lambda: client.peers(sym, limit=limit)),))
+    return {"symbol": sym, "limit": limit, "peers": out.get("peers"), "errors": errors}
+
+
+def fundamental_research_report(result: dict, client=None) -> dict:
+    """Groq/OpenAI research note over the already-loaded fundamentals (no DalalOS request)."""
+    from qtap.ai.llm import LLMError
+    from qtap.fundamentals.research import build_digest, generate_report
+
+    if fundamentals_access()["status"] != "ready":
+        raise ServiceError(fundamentals_access()["message"])
+    digest = build_digest(result)
+    try:
+        report = generate_report(digest, client=client)
+    except LLMError as exc:
+        raise ServiceError(str(exc)) from None
+    report["digest"] = digest
+    return report
