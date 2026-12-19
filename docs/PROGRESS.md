@@ -104,6 +104,24 @@ artifacts and will say "SMA crossover" the next time `python -m qtap walkforward
 
 ---
 
+# Build progress - v5.0.0 Monte Carlo Simulation Lab (`feature/monte-carlo-lab`)
+
+Branch created from `origin/main` at `9e88758` (after PR #6). Not merged or deployed.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Path generator extracted from `monte_carlo_returns` (output unchanged, faster) | Done | exact comparison with v4.0.0 outputs; `test_research_v4.py` |
+| Block and random shuffle bootstrap, percentile bands, KPIs, validation | Done | `tests/test_montecarlo.py` |
+| Service on real backtest returns (strategies and buy & hold) | Done | service tests on the NSE snapshot |
+| Dashboard page: fan chart, three histograms, KPI cards, CSV export | Done | `tests/test_monte_carlo_dashboard.py`; browser check at desktop and 375px widths |
+| README, BACKTESTING, TESTING, ARCHITECTURE, release notes | Done | this branch |
+
+## Not verified
+* No API endpoint or agent tool for the lab.
+* Performance measured on one Windows laptop only.
+
+---
+
 # Build progress - v4 release candidate (`release/qtap-v4`)
 
 Branch created from `origin/main` at `74208ae` (after PR #4). One continuous build; nothing

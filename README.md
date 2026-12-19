@@ -9,7 +9,7 @@ compare it with alternatives, and stress-test it before trusting it.
 
 [![Live demo](https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://koushiksoppa-ai-trading-analytics-pl-srcqtapdashboardapp-dolkeh.streamlit.app/)
 [![Tests](https://github.com/koushiksoppa/ai-trading-analytics-platform/actions/workflows/tests.yml/badge.svg)](https://github.com/koushiksoppa/ai-trading-analytics-platform/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-4.0.0%20release%20candidate-1f6feb)
+![Version](https://img.shields.io/badge/version-5.0.0-1f6feb)
 ![Python](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
@@ -20,10 +20,8 @@ compare it with alternatives, and stress-test it before trusting it.
 </div>
 
 > [!NOTE]
-> The live demo is deployed from `main`. Until the v4.0.0 release candidate
-> ([PR #5](https://github.com/koushiksoppa/ai-trading-analytics-platform/pull/5)) is merged, it runs the previous
-> version: options engine and moving-average lab, without the v4 strategy labs, comparison, research and portfolio
-> pages described below. To try v4 now, run it locally ([Quick start](#quick-start)).
+> The live demo is deployed from `main`. The **Monte Carlo Simulation Lab** (v5.0.0) appears there once its pull
+> request is merged and the app is redeployed. To try it now, run the dashboard locally ([Quick start](#quick-start)).
 
 > [!IMPORTANT]
 > Research software on historical or clearly labelled **simulated** data. It is not investment advice, has no
@@ -36,7 +34,8 @@ compare it with alternatives, and stress-test it before trusting it.
 
 [Highlights](#highlights) · [Equity Strategy Lab](#equity--technical-strategy-lab) ·
 [Options Strategy Lab](#indian-options-strategy-lab) · [Backtesting](#backtesting-engine) ·
-[Comparison & research](#strategy-comparison--research-validation) · [Portfolio analytics](#portfolio--risk-analytics) ·
+[Comparison & research](#strategy-comparison--research-validation) · [Monte Carlo lab](#monte-carlo-simulation-lab) ·
+[Portfolio analytics](#portfolio--risk-analytics) ·
 [Research outputs](#research-outputs) · [Architecture](#architecture) · [Tech stack](#tech-stack) ·
 [Quick start](#quick-start) · [Testing](#testing) · [Data & model limitations](#data--model-limitations) ·
 [Documentation](#documentation)
@@ -50,8 +49,9 @@ compare it with alternatives, and stress-test it before trusting it.
 | 🧮 **Options lab** | 33 NIFTY/BANKNIFTY strategies, from spreads to calendars, butterflies and collars. Exact payoff analytics, Greeks, IV, risk warnings and research templates (0DTE, 9:20 AM, 45 DTE, volatility regimes) |
 | ⚖️ **Honest backtesting** | Signal timing kept separate from fill timing; signal-close or next-bar-open execution; costs charged once; missing prices never invented |
 | 🔬 **Research validation** | Train / validation / untouched test, walk-forward, cost and slippage sensitivity, parameter stability, market regimes, Monte Carlo |
+| 🎲 **Monte Carlo Simulation Lab** | Resample a strategy's real backtest returns into thousands of equity paths (block or shuffle bootstrap): fan chart, terminal-wealth, drawdown and CAGR distributions, probability of loss, CSV export |
 | 🤖 **AI research assistant** | Optional. An LLM that can only call validated, deterministic tools; a grounding check flags any number it did not get from a tool |
-| ✅ **Engineering** | Modular Python package, FastAPI + Streamlit on one shared service layer, 470 offline automated tests, CI on every push and PR |
+| ✅ **Engineering** | Modular Python package, FastAPI + Streamlit on one shared service layer, 513 offline automated tests, CI on every push and PR |
 
 ## Equity & Technical Strategy Lab
 
@@ -110,6 +110,30 @@ substituted for another.
   untouched test period. Also: walk-forward, cost and slippage sensitivity, parameter-stability surfaces, look-ahead-free
   regime analysis, a trade bootstrap and Monte Carlo resampling. The risk-neutral pricing check is labelled separately.
 
+## Monte Carlo Simulation Lab
+
+A dedicated page that asks: *what range of outcomes could this strategy's own return history have produced?*
+
+1. Pick an instrument (NIFTY 50 stocks, `^NSEI`, `^NSEBANK`), a strategy from the library (or buy & hold), a
+   timeframe and a historical window. The lab runs the regular backtest engine on the bundled **historical** data and
+   takes the strategy's net periodic returns. Nothing is synthesised: every simulated return is a real historical one.
+2. Choose the resampling method, number of paths (250 to 10,000), horizon (6 months to 10 years), block size and seed.
+3. Press **Run simulation**.
+
+| Method | What it does | What it keeps |
+|---|---|---|
+| **Block bootstrap** (primary) | Stitches paths from blocks of consecutive returns with a random length averaging the block size (stationary bootstrap, the same generator the Backtesting & Research page uses) | Short-run dependence: volatility clustering, losing streaks |
+| **Random shuffle bootstrap** | Randomly reorders the individual returns (without replacement) | Only the return distribution. Time-series dependence is removed, so drawdowns usually look milder. Over a horizon equal to the history, every path ends at the same wealth |
+
+Results: an interactive **equity fan chart** (5/25/50/75/95th percentile bands, bold median, starting-capital line,
+40 real sample paths at evenly spaced terminal-wealth ranks), histograms of **terminal wealth** (with the share
+ending below the starting capital), **maximum drawdown** and **CAGR**, KPI cards (paths, probability of loss, median
+and 5th percentile terminal wealth, median CAGR, median and 95th percentile tail max drawdown), and CSV downloads of
+per-path results and the percentile summary. The same seed and settings always give the same paths.
+
+> Simulations are hypothetical scenarios based on historical return behavior, not predictions or guaranteed future
+> outcomes. Both methods inherit every bias of the history they resample.
+
 ## Portfolio & risk analytics
 
 Six allocators (equal weight, inverse vol, min variance, max Sharpe, risk parity, HRP) with shrunk covariance;
@@ -146,7 +170,7 @@ flowchart LR
     equity["Equity rule engine - indicators, conditions, state machine"]
     options["Options engine - pricing, 33 templates, backtester"]
     backtest["Backtest engine - signal-close or next-open fills, costs"]
-    research["Research - comparison, validation, portfolio analytics"]
+    research["Research - comparison, validation, Monte Carlo, portfolio analytics"]
     library["Strategy library - descriptions and statuses"]
     data["Data layer - NSE daily snapshot, uploads, simulated option chains"]
     streamlit --> services
@@ -199,7 +223,7 @@ No paid data subscription is needed: a validated daily snapshot ships with the r
 ## Testing
 
 ```bash
-pytest          # 470 tests, fully offline: no network, no API key
+pytest          # 513 tests, fully offline: no network, no API key
 pip check
 ```
 

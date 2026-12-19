@@ -59,6 +59,27 @@ period end. Metrics are annualised with 52 or 12 bars per year. One-bar VaR is l
 * Monte Carlo and the trade bootstrap resample **historical** outcomes (real-world measure). The
   risk-neutral simulation prices options and is not a forecast.
 
+## Monte Carlo Simulation Lab
+
+* **Input returns.** Net periodic returns of one backtest (strategy rules, sizing, costs and execution model as in
+  the Equity Strategy Lab), or the instrument's close-to-close returns for buy & hold. Leading flat bars before the
+  first non-zero return (indicator warm-up) are dropped; later flat periods are kept, since they are part of the
+  strategy. At least 30 returns are required.
+* **Block bootstrap.** `research.validation.block_bootstrap_paths`: stationary bootstrap, block start uniform over
+  the history, block length geometric with the chosen mean, wrapping at the end. `monte_carlo_returns` (Backtesting
+  & Research) uses the same generator, so both pages agree for the same seed. Needs at least 2 x block returns.
+* **Random shuffle.** `research.montecarlo.shuffle_paths`: each path is a random permutation of the history
+  (no replacement), truncated to the horizon; longer horizons concatenate independent permutations. It removes
+  serial dependence, so it is not equivalent to the block bootstrap.
+* **Conventions.** Wealth = product of (1 + r); CAGR = wealth^(periods/horizon) - 1; probability of loss = share of
+  paths ending below the start; drawdown = equity / running peak - 1, with the **starting capital as the first
+  peak**, so a loss from the first bar counts. (`monte_carlo_returns` and the engine's `max_drawdown` start the
+  running peak after bar 1 and are unchanged; the lab can therefore report slightly deeper drawdowns for paths that
+  begin with losses.) The "tail" max drawdown is the 5th percentile of the (negative) drawdowns, i.e. the 95th
+  percentile of their size.
+* **Limits.** Up to 10,000 paths and 10 million path-steps per run (about 80 MB per array). Every input is part of
+  the cache key, so a different configuration never reuses a result.
+
 ## Biases that remain
 
 * Survivorship bias in the equity universe (today's NIFTY 50).
