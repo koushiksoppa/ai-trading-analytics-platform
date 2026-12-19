@@ -77,8 +77,11 @@ period end. Metrics are annualised with 52 or 12 bars per year. One-bar VaR is l
   running peak after bar 1 and are unchanged; the lab can therefore report slightly deeper drawdowns for paths that
   begin with losses.) The "tail" max drawdown is the 5th percentile of the (negative) drawdowns, i.e. the 95th
   percentile of their size.
-* **Limits.** Up to 10,000 paths and 10 million path-steps per run (about 80 MB per array). Every input is part of
-  the cache key, so a different configuration never reuses a result.
+* **Limits.** Up to 10,000 paths and 10 million path-steps per run (about 80 MB per array; peak memory for the
+  largest run is about 400 MB, measured). The shuffle works through the history in chunks of about 1 million
+  values (8 MB), so its scratch memory does not grow with the history length; because each path shuffles the whole
+  history, it is also limited to 200 million shuffled values per run (for example 2,000 paths on a 100,000-bar
+  history). Every input is part of the cache key, so a different configuration never reuses a result.
 
 ## Biases that remain
 

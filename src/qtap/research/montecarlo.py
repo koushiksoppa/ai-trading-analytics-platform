@@ -40,6 +40,8 @@ PERCENTILES = (5, 25, 50, 75, 95)
 MIN_RETURNS = 30
 MAX_PATHS = 10_000
 MAX_CELLS = 10_000_000  # n_paths * horizon, about 80 MB per float64 array
+MAX_SHUFFLE_WORK = 200_000_000  # n_paths * passes * history length: elements shuffled, about 6 s
+SHUFFLE_CHUNK_CELLS = 1_000_000  # rows shuffled together, about 8 MB of scratch memory
 DISCLAIMER = ("Simulations are hypothetical scenarios based on historical return behavior, not predictions or "
               "guaranteed future outcomes.")
 
@@ -50,15 +52,29 @@ def shuffle_paths(returns, n_paths=1000, horizon=None, seed=0) -> np.ndarray:
     Each row is a random permutation of the history (truncated to ``horizon``). A horizon
     longer than the history concatenates independent permutations, so every return is
     used equally often before any is reused.
+
+    Memory: rows are shuffled in chunks of about ``SHUFFLE_CHUNK_CELLS`` values, so scratch
+    space no longer grows with ``n_paths * history length`` (only the output does). Chunks
+    are processed pass by pass and in row order, which consumes the generator exactly as a
+    single ``rng.permuted`` over all rows did: results are identical for a given seed.
+    Runtime still grows with ``n_paths * passes * history length``, because exact
+    permutations shuffle the whole history even when the horizon is short.
     """
     r = pd.Series(returns).dropna().to_numpy(dtype=float)
-    if len(r) < 2:
+    n = len(r)
+    if n < 2:
         raise ValueError("need at least 2 returns to shuffle")
-    horizon = horizon or len(r)
+    horizon = horizon or n
     rng = np.random.default_rng(seed)
-    passes = -(-horizon // len(r))
-    out = np.concatenate([rng.permuted(np.tile(r, (n_paths, 1)), axis=1) for _ in range(passes)], axis=1)
-    return out[:, :horizon]
+    out = np.empty((n_paths, horizon))
+    rows = max(1, SHUFFLE_CHUNK_CELLS // n)
+    for col in range(0, horizon, n):  # one pass per history length
+        width = min(n, horizon - col)
+        for i in range(0, n_paths, rows):
+            block = np.tile(r, (min(rows, n_paths - i), 1))
+            rng.permuted(block, axis=1, out=block)
+            out[i:i + len(block), col:col + width] = block[:, :width]
+    return out
 
 
 @dataclass
@@ -130,6 +146,10 @@ def validate(n_returns: int, method: str, n_paths: int, horizon: int, block: int
     if n_returns < MIN_RETURNS:
         raise ValueError(f"only {n_returns} historical returns; at least {MIN_RETURNS} are needed - "
                          "choose a longer historical period")
+    if method == "shuffle" and n_paths * -(-horizon // n_returns) * n_returns > MAX_SHUFFLE_WORK:
+        raise ValueError(f"shuffling {n_returns:,} returns for {n_paths:,} paths is too much work (each path "
+                         f"shuffles the whole history); use at most "
+                         f"{MAX_SHUFFLE_WORK // (-(-horizon // n_returns) * n_returns):,} paths or a shorter period")
     if method == "block_bootstrap":
         if isinstance(block, bool) or not isinstance(block, (int, np.integer)) or block < 1:
             raise ValueError("block size must be a positive integer")

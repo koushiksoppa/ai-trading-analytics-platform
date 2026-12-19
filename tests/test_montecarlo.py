@@ -54,6 +54,48 @@ def test_shuffle_longer_than_history_uses_every_return_equally(rets):
         assert np.array_equal(np.sort(p), np.sort(np.concatenate([r, r])))
 
 
+def _shuffle_v5_0_0(r, n_paths, horizon, seed):
+    """The original (v5.0.0) all-rows-at-once implementation, kept as a reference oracle."""
+    rng = np.random.default_rng(seed)
+    passes = -(-horizon // len(r))
+    out = np.concatenate([rng.permuted(np.tile(r, (n_paths, 1)), axis=1) for _ in range(passes)], axis=1)
+    return out[:, :horizon]
+
+
+@pytest.mark.parametrize("n, n_paths, horizon, seed", [
+    (600, 300, 600, 0), (600, 50, 250, 7), (100, 37, 1000, 3), (2941, 400, 252, 42), (50, 3, 49, 1)])
+@pytest.mark.parametrize("chunk_cells", [1, 997, 1_000_000])
+def test_chunked_shuffle_reproduces_the_original_stream(monkeypatch, n, n_paths, horizon, seed, chunk_cells):
+    """Same seed -> identical paths as v5.0.0, for single-row, uneven and single-chunk processing."""
+    monkeypatch.setattr(mc, "SHUFFLE_CHUNK_CELLS", chunk_cells)
+    r = np.random.default_rng(n).normal(0, 0.01, n)
+    assert np.array_equal(mc.shuffle_paths(r, n_paths, horizon, seed), _shuffle_v5_0_0(r, n_paths, horizon, seed))
+
+
+def test_shuffle_memory_does_not_scale_with_history_length():
+    """History 50,000 bars, horizon 20: v5.0.0 allocated 2 x 500 x 50,000 floats (400 MB)."""
+    import tracemalloc
+
+    r = np.random.default_rng(0).normal(0, 0.01, 50_000)
+    tracemalloc.start()
+    paths = mc.shuffle_paths(r, n_paths=500, horizon=20, seed=0)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert paths.shape == (500, 20)
+    assert peak < 3 * mc.SHUFFLE_CHUNK_CELLS * 8 + paths.nbytes + 1_000_000  # chunk scratch + output, not 400 MB
+    assert all(len(np.unique(p)) == 20 for p in paths) and np.isin(paths, r).all()
+    assert len({tuple(p) for p in paths}) == 500  # every path is a different permutation
+
+
+def test_shuffle_work_limit_is_explained(rets):
+    long = pd.Series(np.random.default_rng(1).normal(0, 0.01, 100_000))
+    with pytest.raises(ValueError, match="at most 2,000 paths"):
+        mc.simulate(long, "shuffle", n_paths=2_001, horizon=252, seed=0)
+    assert mc.simulate(long, "shuffle", n_paths=50, horizon=252, seed=0).terminal.shape == (50,)
+    # the block bootstrap does not shuffle the history, so it is not limited this way
+    assert mc.simulate(long, "block_bootstrap", n_paths=2_001, horizon=20, seed=0).terminal.shape == (2_001,)
+
+
 def test_full_length_shuffle_keeps_terminal_wealth_but_changes_drawdown(rets):
     res = mc.simulate(rets, "shuffle", n_paths=200, horizon=len(rets), seed=5)
     expected = float(np.prod(1 + rets.to_numpy()))

@@ -9,7 +9,7 @@ compare it with alternatives, and stress-test it before trusting it.
 
 [![Live demo](https://img.shields.io/badge/Live%20demo-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://koushiksoppa-ai-trading-analytics-pl-srcqtapdashboardapp-dolkeh.streamlit.app/)
 [![Tests](https://github.com/koushiksoppa/ai-trading-analytics-platform/actions/workflows/tests.yml/badge.svg)](https://github.com/koushiksoppa/ai-trading-analytics-platform/actions/workflows/tests.yml)
-![Version](https://img.shields.io/badge/version-5.0.0-1f6feb)
+![Version](https://img.shields.io/badge/version-5.0.1-1f6feb)
 ![Python](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)
@@ -51,7 +51,7 @@ compare it with alternatives, and stress-test it before trusting it.
 | 🔬 **Research validation** | Train / validation / untouched test, walk-forward, cost and slippage sensitivity, parameter stability, market regimes, Monte Carlo |
 | 🎲 **Monte Carlo Simulation Lab** | Resample a strategy's real backtest returns into thousands of equity paths (block or shuffle bootstrap): fan chart, terminal-wealth, drawdown and CAGR distributions, probability of loss, CSV export |
 | 🤖 **AI research assistant** | Optional. An LLM that can only call validated, deterministic tools; a grounding check flags any number it did not get from a tool |
-| ✅ **Engineering** | Modular Python package, FastAPI + Streamlit on one shared service layer, 513 offline automated tests, CI on every push and PR |
+| ✅ **Engineering** | Modular Python package, FastAPI + Streamlit on one shared service layer, 530 offline automated tests, CI on every push and PR |
 
 ## Equity & Technical Strategy Lab
 
@@ -223,7 +223,7 @@ No paid data subscription is needed: a validated daily snapshot ships with the r
 ## Testing
 
 ```bash
-pytest          # 513 tests, fully offline: no network, no API key
+pytest          # 530 tests, fully offline: no network, no API key
 pip check
 ```
 
