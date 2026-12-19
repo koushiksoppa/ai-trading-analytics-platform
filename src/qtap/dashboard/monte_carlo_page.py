@@ -122,6 +122,114 @@ def _downloads(r: dict):
                        "text/csv", key="mc_dl_summary")
 
 
+MODES = {"forward": "Forward simulation", "fixed_endpoint": "Fixed-endpoint shuffle analysis"}
+THRESHOLD_CHOICES = (0.025, 0.05, 0.075, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40, 0.50)
+
+
+@st.cache_data(max_entries=6, show_spinner=False)
+def _run_fixed(instrument, key, params_json, timeframe, start, end, n_paths, seed, capital, thresholds):
+    # every argument is part of the cache key, so a different configuration never reuses a result
+    return services.monte_carlo_fixed_endpoint(instrument, key, json.loads(params_json), timeframe, start, end,
+                                               n_paths, seed, capital, thresholds)
+
+
+def _event_table(r: dict) -> pd.DataFrame:
+    rows = []
+    for e in [*r["events"]["drawdown"], r["events"]["below_start"]]:
+        rows.append({"Event": e["label"], "Probability": f"{e['probability']:.1%}",
+                     "Std. error": f"{e['standard_error']:.1%}", "95% interval": f"{e['ci_low']:.1%} to "
+                     f"{e['ci_high']:.1%}", "Orderings": f"{e['count']:,} of {e['n']:,}",
+                     "Definition": e["definition"]})
+    return pd.DataFrame(rows)
+
+
+def _fixed_results(r: dict, dark: bool):
+    cfg, hist, term = r["config"], r["history"], r["terminal"]
+    st.warning("**Conditional path-ordering analysis, not a forecast.** Every path reorders the same "
+               f"{hist['returns']:,} historical returns, so all paths start and end at the same wealth. "
+               f"{r['disclaimer']}", icon="⚠️")
+    data_banner(r["data_source"], f"{r['strategy_name']} on {r['instrument']}: {hist['returns']:,} "
+                f"{r['timeframe']} returns from {hist['start']} to {hist['end']}, reordered {cfg['n_paths']:,} times.")
+    c = st.columns(4)
+    c[0].metric("Common terminal wealth", f"{term['wealth']:,.0f}", f"{term['multiple']:.4f}x of capital",
+                delta_color="off", delta_arrow="off", border=True,
+                help="Identical for every path (product of 1 + r over the history); largest rounding difference "
+                     f"between paths {term['max_rel_deviation']:.1e}. Not a risk metric in this mode.")
+    c[1].metric("History's max drawdown", f"{r['historical']['max_drawdown']:.1%}", border=True,
+                help="The drawdown of the returns in their actual historical order.")
+    c[2].metric("Median max drawdown", f"{r['summary']['max_drawdown']['p50']:.1%}", border=True,
+                help="Median across the reordered paths.")
+    c[3].metric("Orderings at least as deep", f"{r['historical_mdd_share_as_deep']:.1%}", border=True,
+                help="Share of reordered paths whose max drawdown is as deep as or deeper than history's.")
+    a, b = st.columns([1.1, 1])
+    with a:
+        st.markdown("**Permutation-ordering probabilities** — the share of random orderings of this history in "
+                    "which each event occurs, with Monte Carlo error. Not forecasts.")
+        st.dataframe(_event_table(r), hide_index=True, width="stretch")
+    with b:
+        st.plotly_chart(charts.event_probabilities([*r["events"]["drawdown"], r["events"]["below_start"]], dark,
+                                                   "Permutation-ordering probabilities (95% Wilson interval)"),
+                        width="stretch", theme="streamlit", key="mc_fe_events")
+    st.plotly_chart(charts.fixed_endpoint_paths(r["fan"], r["periods_per_year"], cfg["initial_capital"], dark,
+                                                f"{len(r['fan']['samples'])} of {cfg['n_paths']:,} orderings, ranked "
+                                                "by max drawdown"), width="stretch", theme="streamlit",
+                    key="mc_fe_path_chart")
+    st.caption("Grey lines are actual reordered paths picked at evenly spaced max-drawdown ranks; terminal wealth "
+               "cannot rank them because it is the same for every path.")
+    d = r["distributions"]
+    a, b = st.columns(2)
+    with a:
+        st.plotly_chart(charts.distribution_histogram(
+            d["max_drawdown"], "Maximum drawdown per ordering", "Max drawdown (peak to trough)", dark, percent=True,
+            reference=r["historical"]["max_drawdown"], reference_label="History", slot=7),
+            width="stretch", theme="streamlit", key="mc_fe_mdd")
+    with b:
+        st.plotly_chart(charts.distribution_histogram(
+            d["longest_underwater"], "Longest time under water per ordering", "Bars below the running peak", dark,
+            reference=r["historical"]["longest_underwater"], reference_label="History", slot=2),
+            width="stretch", theme="streamlit", key="mc_fe_uw")
+    st.caption(f"Under water = wealth strictly below its running peak. History spent "
+               f"{r['historical']['underwater_fraction']:.0%} of bars under water; the median ordering "
+               f"{r['summary']['underwater_fraction']['p50']:.0%}.")
+    for note in r["notes"]:
+        st.caption(note)
+
+
+def _fixed_endpoint(inst, key, params, timeframe, start, end, capital, dark):
+    st.markdown("**Fixed-endpoint shuffle analysis**")
+    st.caption("The horizon is set automatically to the complete history; each path uses every historical return "
+               "exactly once, in a random order (the existing shuffle method with the full history).")
+    c1, c2, c3 = st.columns([1, 1, 2])
+    n_paths = c1.select_slider("Number of paths", PATH_CHOICES, value=1000, key="mc_fe_paths")
+    seed = int(c2.number_input("Random seed", 0, 2**31 - 1, 42, 1, key="mc_fe_seed",
+                               help="Same seed and settings give the same orderings."))
+    levels = c3.multiselect("Drawdown thresholds", THRESHOLD_CHOICES, default=[0.05, 0.10, 0.15, 0.20],
+                            format_func=lambda h: f"{h:.1%}".replace(".0%", "%"), key="mc_fe_levels")
+    config = (inst, key, json.dumps(params, sort_keys=True, default=str), timeframe, str(start), str(end),
+              int(n_paths), seed, float(capital), tuple(sorted(levels)))
+    if st.button("Run fixed-endpoint analysis", type="primary", key="mc_fe_run", width="stretch"):
+        if start >= end:
+            st.error("'History from' must be before 'History to'.")
+            return
+        if not levels:
+            st.error("Choose at least one drawdown threshold.")
+            return
+        with st.spinner(f"Reordering the history {n_paths:,} times..."):
+            try:
+                st.session_state["mc_fe_result"] = (config, _run_fixed(*config))
+            except (ValueError, services.ServiceError) as exc:
+                st.session_state.pop("mc_fe_result", None)
+                st.error(str(exc))
+                return
+    stored = st.session_state.get("mc_fe_result")
+    if stored is None:
+        st.info("Choose a strategy and thresholds, then press **Run fixed-endpoint analysis**.")
+        return
+    if stored[0] != config:
+        st.info("Settings changed since the last run. Press **Run fixed-endpoint analysis** to update.", icon="🔄")
+    _fixed_results(stored[1], dark)
+
+
 def render(dark=False):
     st.header("Monte Carlo Simulation Lab")
     st.caption("Take a strategy's genuine historical returns from the backtest engine, resample them into thousands "
@@ -145,6 +253,13 @@ def render(dark=False):
     if key != services.BUY_AND_HOLD:
         with st.expander("Strategy parameters (library defaults)", expanded=False):
             params = schema_form(catalog[key]["params"], f"mc_{key}")
+
+    mode = st.radio("Analysis", list(MODES), format_func=MODES.get, horizontal=True, key="mc_mode",
+                    help="Forward simulation resamples returns over a chosen horizon. Fixed-endpoint analysis "
+                         "reorders the complete history: every path ends at the same wealth.")
+    if mode == "fixed_endpoint":
+        _fixed_endpoint(inst, key, params, timeframe, start, end, capital, dark)
+        return
 
     st.markdown("**Simulation**")
     method = st.radio("Method", list(mc.METHODS), format_func=mc.METHODS.get, horizontal=True, key="mc_method")

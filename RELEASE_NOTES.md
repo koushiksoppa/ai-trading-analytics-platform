@@ -1,5 +1,30 @@
 # Release notes
 
+## v5.1.0 - Groq LLM provider
+
+### New
+* `LLM_PROVIDER=groq` runs the AI assistant and report summaries on Groq (`GROQ_API_KEY`; `GROQ_MODEL`,
+  default `openai/gpt-oss-120b`; `GROQ_BASE_URL`, default `https://api.groq.com/openai/v1`) through the
+  existing OpenAI Python SDK. The selected model is used for chat, tool calling, report narratives, run
+  records and execution traces.
+* Settings can come from Streamlit secrets (read explicitly through `st.secrets`), after environment
+  variables and `.env`. An empty value in `.env` does not hide a secret.
+* Missing, malformed or placeholder keys, an unknown provider or a non-https Groq endpoint disable the
+  assistant with a clear message. Provider error messages name the provider and never include the key.
+
+### Security
+* AI access stays disabled on public deployments: a key in Streamlit secrets is treated as a shared hosted
+  key, and `PUBLIC_DEPLOYMENT=true` does the same elsewhere, until usage controls are implemented.
+* `.streamlit/secrets.toml` is gitignored.
+
+### Compatibility
+* OpenAI stays the default; existing `OPENAI_*` configuration, error messages and behaviour are unchanged.
+  Setting only `GROQ_API_KEY` does not switch provider.
+* OpenAI embeddings for RAG are used only with the OpenAI provider; with Groq, retrieval uses the local
+  TF-IDF embedder.
+* `/health` also reports `llm_provider`.
+* Not verified against the live Groq API: all tests are offline with a mocked client.
+
 ## v5.0.1 - Monte Carlo shuffle memory fix
 
 ### Fixed

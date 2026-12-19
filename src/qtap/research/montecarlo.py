@@ -208,3 +208,148 @@ def simulate(returns, method="block_bootstrap", n_paths=1000, horizon=252, block
         seed=seed, periods=periods, initial_capital=float(initial_capital), history_length=len(r),
         percentiles={p: bands[i] for i, p in enumerate(PERCENTILES)}, sample_paths=samples, sample_ranks=ranks,
         terminal=stats["terminal"], cagr=stats["cagr"], max_drawdown=stats["max_drawdown"], notes=notes)
+
+
+# ------------------------------------------------------------------ fixed-endpoint shuffle analysis
+DEFAULT_DRAWDOWN_THRESHOLDS = (0.05, 0.10, 0.15, 0.20)
+Z95 = 1.959963984540054
+FIXED_ENDPOINT_NOTE = (
+    "Fixed-endpoint shuffle analysis reorders the complete historical return series: every path uses every "
+    "historical return exactly once, so every path starts at the same capital and ends at the same wealth. Only "
+    "the order, and therefore the route and the drawdowns, differs. Probabilities are shares of uniformly random "
+    "orderings of this history (conditional path-ordering analysis), not forecasts of future wealth.")
+
+
+@dataclass
+class EventProbability:
+    """Empirical probability of a path event across the simulated orderings."""
+
+    label: str
+    definition: str
+    count: int
+    n: int
+    probability: float
+    standard_error: float      # sqrt(p (1 - p) / n), the Monte Carlo sampling error of the estimate
+    ci_low: float              # 95% Wilson score interval (stays inside [0, 1], sensible at p = 0 or 1)
+    ci_high: float
+
+
+def event_probability(flags: np.ndarray, label: str, definition: str) -> EventProbability:
+    flags = np.asarray(flags, dtype=bool)
+    n, k = flags.size, int(flags.sum())
+    if n == 0:
+        raise ValueError("no paths")
+    p = k / n
+    se = float(np.sqrt(p * (1 - p) / n))
+    z2 = Z95 ** 2
+    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
+    half = Z95 / (1 + z2 / n) * np.sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+    return EventProbability(label, definition, k, n, p, se, float(max(0.0, centre - half)),
+                            float(min(1.0, centre + half)))
+
+
+def _longest_run(flags: np.ndarray) -> np.ndarray:
+    """Longest run of consecutive True values in each row (vectorised over rows)."""
+    run = np.zeros(flags.shape[0], dtype=np.int64)
+    best = np.zeros(flags.shape[0], dtype=np.int64)
+    for t in range(flags.shape[1]):
+        run = np.where(flags[:, t], run + 1, 0)
+        np.maximum(best, run, out=best)
+    return best
+
+
+def _path_risk(wealth: np.ndarray) -> dict:
+    """Per-path risk statistics of wealth paths that start at 1 (column 0)."""
+    peak = np.maximum.accumulate(wealth, axis=1)
+    max_drawdown = (wealth / peak - 1).min(axis=1)
+    underwater = wealth[:, 1:] < peak[:, 1:]                     # strictly below the running peak
+    return {"max_drawdown": max_drawdown, "below_start": (wealth[:, 1:] < 1).any(axis=1),
+            "min_wealth": wealth[:, 1:].min(axis=1), "longest_underwater": _longest_run(underwater),
+            "underwater_fraction": underwater.mean(axis=1)}
+
+
+@dataclass
+class FixedEndpointResult:
+    n_paths: int
+    horizon: int
+    seed: int
+    periods: int
+    initial_capital: float
+    terminal_multiple: float               # identical for every path: product of (1 + r) over the history
+    terminal_max_rel_deviation: float      # largest floating-point difference between paths (should be ~1e-15)
+    historical: dict                       # the same statistics for the actual historical order
+    historical_mdd_share_as_deep: float    # share of orderings with a drawdown at least as deep as history's
+    max_drawdown: np.ndarray
+    min_wealth: np.ndarray                 # lowest wealth multiple reached after the start, per path
+    longest_underwater: np.ndarray         # bars, per path
+    underwater_fraction: np.ndarray        # share of bars below the running peak, per path
+    drawdown_events: list                  # EventProbability per threshold
+    below_start: EventProbability
+    percentiles: dict                      # {5: array(horizon + 1), ...} wealth in currency
+    sample_paths: np.ndarray               # (k, horizon + 1) wealth in currency
+    sample_max_drawdown: list              # max drawdown of each sample path (worst first)
+    thresholds: tuple
+    notes: list = field(default_factory=list)
+
+    @property
+    def terminal_wealth(self) -> float:
+        return self.terminal_multiple * self.initial_capital
+
+
+def fixed_endpoint_analysis(returns, n_paths=1000, seed=0, periods=252, initial_capital=1_000_000.0,
+                            thresholds=DEFAULT_DRAWDOWN_THRESHOLDS, n_samples=40) -> FixedEndpointResult:
+    """Path-ordering risk of one history: ``shuffle`` with the horizon fixed to the history length.
+
+    Event definitions (all per path, wealth W_0 = 1 at the start):
+    * max drawdown = min over t of W_t / max(W_0..W_t) - 1 (the start counts as the first peak);
+    * "drawdown exceeds h" means max drawdown < -h (strictly deeper than h);
+    * "below initial capital" means W_t < 1 for some t >= 1;
+    * underwater means W_t strictly below the running peak; the longest run and the share of bars.
+    Probabilities are the share of simulated orderings with the event, with a binomial standard error and a
+    95% Wilson interval for the Monte Carlo sampling error.
+    """
+    r = pd.Series(returns, dtype=float).dropna()
+    if not np.isfinite(r.to_numpy()).all():
+        raise ValueError("returns contain non-finite values")
+    if (r < -1).any():
+        raise ValueError("returns below -100% are not valid periodic returns")
+    n = len(r)
+    validate(n, "shuffle", n_paths, max(n, 1), None, seed)    # same path, cell and work limits as `shuffle`
+    if not initial_capital > 0:
+        raise ValueError("initial capital must be positive")
+    levels = tuple(sorted({float(h) for h in thresholds}))
+    if not levels or len(levels) > 10 or any(not 0 < h < 1 for h in levels):
+        raise ValueError("drawdown thresholds must be 1 to 10 values between 0 and 1 (e.g. 0.10 for 10%)")
+
+    paths = shuffle_paths(r, n_paths, n, seed)                  # every row is a permutation of the history
+    wealth = np.hstack([np.ones((n_paths, 1)), np.cumprod(1 + paths, axis=1)])
+    del paths
+    risk = _path_risk(wealth)
+    hist_wealth = np.concatenate([[1.0], np.cumprod(1 + r.to_numpy())])[None, :]
+    hist = {k: (v[0].item() if hasattr(v[0], "item") else v[0]) for k, v in _path_risk(hist_wealth).items()}
+    terminal = wealth[:, -1]
+    reference = float(hist_wealth[0, -1])
+    deviation = float(np.max(np.abs(terminal / reference - 1))) if reference else float("nan")
+
+    events = [event_probability(risk["max_drawdown"] < -h, f"Max drawdown deeper than {h:.0%}",
+                                f"share of orderings whose maximum drawdown is deeper than {h:.0%}") for h in levels]
+    below = event_probability(risk["below_start"], "Falls below initial capital",
+                              "share of orderings whose wealth drops below the starting capital at any point")
+    bands = np.percentile(wealth, PERCENTILES, axis=0) * initial_capital
+    k = min(n_samples, n_paths)
+    order = np.argsort(risk["max_drawdown"], kind="stable")     # deepest drawdown first
+    pick = order[np.unique(np.linspace(0, n_paths - 1, k).round().astype(int))]
+    samples = wealth[pick] * initial_capital
+    del wealth
+    notes = [FIXED_ENDPOINT_NOTE]
+    if deviation > 1e-9:
+        notes.append(f"terminal wealth differs between paths by up to {deviation:.2e} (floating-point rounding)")
+    return FixedEndpointResult(
+        n_paths=n_paths, horizon=n, seed=seed, periods=periods, initial_capital=float(initial_capital),
+        terminal_multiple=reference, terminal_max_rel_deviation=deviation, historical=hist,
+        historical_mdd_share_as_deep=float(np.mean(risk["max_drawdown"] <= hist["max_drawdown"])),
+        max_drawdown=risk["max_drawdown"], min_wealth=risk["min_wealth"],
+        longest_underwater=risk["longest_underwater"], underwater_fraction=risk["underwater_fraction"],
+        drawdown_events=events, below_start=below, percentiles={p: bands[i] for i, p in enumerate(PERCENTILES)},
+        sample_paths=samples, sample_max_drawdown=[float(x) for x in risk["max_drawdown"][pick]], thresholds=levels,
+        notes=notes)

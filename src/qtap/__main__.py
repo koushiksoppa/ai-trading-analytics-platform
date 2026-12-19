@@ -29,7 +29,7 @@ def main(argv=None):
     p.add_argument("ticker", nargs="?", default="RELIANCE.NS")
     p.add_argument("--out", help="also write the report to this file")
     p.add_argument("--no-narrative", action="store_true", help="skip the LLM summary even if a key is set")
-    p = sub.add_parser("ask", help="ask the AI research assistant (needs OPENAI_API_KEY)")
+    p = sub.add_parser("ask", help="ask the AI research assistant (needs OPENAI_API_KEY or GROQ_API_KEY)")
     p.add_argument("question")
 
     args = parser.parse_args(argv)
