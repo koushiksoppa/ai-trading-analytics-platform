@@ -118,37 +118,47 @@ def render(instrument: str, commission: float, slippage: float, dark: bool = Fal
 def _show_single(r: dict, dark: bool):
     m, b = r["metrics"], r["benchmark"]["metrics"]
     st.subheader(f"{r['label']} on {r['instrument']}")
-    k = st.columns(6)
-    k[0].metric("Total return", _pct(m["Total Return"]), f"B&H {_pct(b['Total Return'])}", delta_color="off",
-                delta_arrow="off")
-    k[1].metric("CAGR", _pct(m["CAGR"]), f"B&H {_pct(b['CAGR'])}", delta_color="off", delta_arrow="off")
-    k[2].metric("Sharpe", _num(m["Sharpe"]), f"B&H {_num(b['Sharpe'])}", delta_color="off", delta_arrow="off")
-    k[3].metric("Max drawdown", _pct(m["Max Drawdown"]), f"B&H {_pct(b['Max Drawdown'])}", delta_color="off",
-                delta_arrow="off")
-    k[4].metric("Win rate", _pct(m.get("win_rate"), 0))
-    k[5].metric("Trades", f"{int(m['n_trades'] or 0)}")
     st.caption(f"{TIMEFRAME_LABELS[r['timeframe']]} bars, averages on {services.PRICE_SOURCES[r['price_source']]}, "
                f"{r['window_start']} to {r['window_end']}, {r['costs_bps_per_unit_turnover']:.0f} bps per unit "
                f"turnover, {r['execution']}. Final equity ₹{r['final_equity']:,.0f} from ₹{r['initial_capital']:,.0f}.")
     s = r["series"]
+    st.plotly_chart(charts.lines({r["label"]: s["equity"], r["benchmark"]["name"]: s["benchmark_equity"]},
+                                 "Equity curve vs buy & hold (₹, net of costs)", None, dark, log=True,
+                                 slots={r["label"]: 0, r["benchmark"]["name"]: 1}),
+                    use_container_width=True, theme="streamlit")
+    trades = pd.DataFrame(r.get("trades") or [])
+    returns = pd.to_numeric(trades.get("return", pd.Series(dtype=float)), errors="coerce").dropna()
+    wins = int((returns > 0).sum())
+    losses = int((returns <= 0).sum())
+    k = st.columns(6)
+    k[0].metric("Win rate", _pct(m.get("win_rate"), 1), f"{wins} winning trades")
+    k[1].metric("Wins / losses", f"{wins} / {losses}")
+    k[2].metric("Profit factor", _num(m.get("profit_factor")))
+    k[3].metric("Max drawdown", _pct(m["Max Drawdown"]), f"B&H {_pct(b['Max Drawdown'])}", delta_color="off",
+                delta_arrow="off")
+    k[4].metric("Total return", _pct(m["Total Return"]), f"B&H {_pct(b['Total Return'])}", delta_color="off",
+                delta_arrow="off")
+    k[5].metric("Closed trades", f"{len(trades)}")
     st.plotly_chart(charts.ma_signal_chart(s["price"], s["moving_averages"], r["signals"],
                                            f"{r['instrument']}: price, moving averages and signals",
                                            services.PRICE_SOURCES[r["price_source"]], dark),
                     use_container_width=True, theme="streamlit")
-    st.plotly_chart(charts.lines({r["label"]: s["equity"], r["benchmark"]["name"]: s["benchmark_equity"]},
-                                 "Equity vs buy & hold (₹, net of costs)", None, dark, log=True,
-                                 slots={r["label"]: 0, r["benchmark"]["name"]: 1}),
-                    use_container_width=True, theme="streamlit")
     st.plotly_chart(charts.drawdown(s["drawdown"], "Strategy drawdown", dark), use_container_width=True,
                     theme="streamlit")
     st.dataframe(_table({r["label"]: m, r["benchmark"]["name"]: b}), use_container_width=True)
-    with st.expander(f"Signals ({len(r['signals'])}) and trades ({len(r['trades'])})"):
+    st.subheader(f"Trade history ({len(trades)} closed trades)")
+    st.caption("Each row is a completed position. Returns include position sizing and estimated transaction costs; "
+               "signals execute with the selected one bar lag.")
+    if not trades.empty:
+        st.dataframe(trades.iloc[::-1].style.format({"return": "{:.2%}", "avg_exposure": "{:.2f}"}),
+                     hide_index=True, use_container_width=True)
+    else:
+        st.info("No completed trades in this date range.")
+    with st.expander(f"Signal history ({len(r['signals'])} signals)"):
         if r["signals"]:
             st.dataframe(pd.DataFrame(r["signals"]).iloc[::-1], hide_index=True, use_container_width=True)
-        if r["trades"]:
-            st.dataframe(pd.DataFrame(r["trades"]).iloc[::-1].style.format({"return": "{:.2%}",
-                                                                           "avg_exposure": "{:.2f}"}),
-                         hide_index=True, use_container_width=True)
+        else:
+            st.info("No crossover signals in this date range.")
 
 
 def _comparison(instrument: str, long_only: bool, common: dict, dark: bool):
